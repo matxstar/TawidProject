@@ -194,41 +194,44 @@ public class ScanService extends Service {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, bg);
     }
 
-    /** Find the leak bar (blue sync on both ends) in the top ~20% and decode 25 cells. */
+    /**
+     * Scan the top ~30% for the leak bar: a row whose 25 cell-centres are mostly
+     * strong red (bomb) or strong green (safe). Robust to status bar / screen edges.
+     */
     private void decode(Image img) {
         Image.Plane p = img.getPlanes()[0];
         ByteBuffer buf = p.getBuffer();
         int ps = p.getPixelStride(), rs = p.getRowStride();
         int w = screenW, h = screenH;
-        int yMax = (int) (h * 0.2);
-        int xL = (int) (w * 0.02), xR = (int) (w * 0.98);
+        int yMax = (int) (h * 0.3);
 
-        for (int y = 0; y < yMax; y += 2) {
-            if (isBlue(buf, ps, rs, xL, y) && isBlue(buf, ps, rs, xR, y)) {
+        for (int y = 0; y < yMax; y++) {
+            int red = 0, green = 0;
+            int[] kind = new int[25]; // 1=red,2=green,0=other
+            for (int i = 0; i < 25; i++) {
+                int x = (int) (w * 0.04 + (i + 0.5) / 25.0 * (w * 0.92));
+                int k = classify(buf, ps, rs, x, y);
+                kind[i] = k;
+                if (k == 1) red++; else if (k == 2) green++;
+            }
+            if (red + green >= 20) { // this row is the leak bar
                 boolean[] bombs = new boolean[25];
-                for (int i = 0; i < 25; i++) {
-                    int x = (int) (w * 0.04 + (i + 0.5) / 25.0 * (w * 0.92));
-                    bombs[i] = isRed(buf, ps, rs, x, y);
-                }
+                for (int i = 0; i < 25; i++) bombs[i] = kind[i] == 1;
                 miss = 0;
                 main.post(() -> show(bombs));
                 return;
             }
         }
-        if (++miss > 8) main.post(() -> show(null)); // no leak for a while
+        if (++miss > 6) main.post(() -> show(null)); // no leak found for a while
     }
 
-    private int px(ByteBuffer b, int ps, int rs, int x, int y) {
+    /** 0 = other, 1 = red (bomb), 2 = green (safe). */
+    private int classify(ByteBuffer b, int ps, int rs, int x, int y) {
         int i = y * rs + x * ps;
-        return ((b.get(i) & 255) << 16) | ((b.get(i + 1) & 255) << 8) | (b.get(i + 2) & 255);
-    }
-    private boolean isBlue(ByteBuffer b, int ps, int rs, int x, int y) {
-        int c = px(b, ps, rs, x, y), r = c >> 16, g = (c >> 8) & 255, bl = c & 255;
-        return bl > 140 && bl > r + 40 && bl > g + 40;
-    }
-    private boolean isRed(ByteBuffer b, int ps, int rs, int x, int y) {
-        int c = px(b, ps, rs, x, y), r = c >> 16, g = (c >> 8) & 255;
-        return r > 130 && r > g + 40; // red=bomb, green=safe
+        int r = b.get(i) & 255, g = b.get(i + 1) & 255, bl = b.get(i + 2) & 255;
+        if (r > 120 && g < 110 && bl < 110) return 1;      // strong red
+        if (g > 100 && r < 130 && bl < 120) return 2;      // strong green
+        return 0;
     }
 
     @Override
