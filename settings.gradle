@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "TawidProject"
-include ':autoclicker', ':tawidchicken'
+include ':autoclicker', ':tawidchicken', ':minahan', ':mineslab', ':minesxray'

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="tl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Minahan Demo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: arcade cabinet, bright and punchy, but honest about the odds
+   IDEA: a 5×5 treasure board on a deep-blue cabinet
+   PICTURE: the board itself, gold coin tiles vs purple bomb tiles
+   COLOUR and TYPE: cabinet navy #1d2f6b, coin gold #f4b62a, bomb purple #4a2a7a, cash green #2fb35a; Lilita One + Nunito
+   LAYOUT: title + jackpot, counters, multiplier strip, board, balance row, control row */
+:root{color-scheme:dark;--bg:#14214d;--panel:#1d2f6b;--deep:#0f1a3d;--ink:#f3f5ff;--mute:#9fb0e6;--gold:#f4b62a;--bomb:#4a2a7a;--g:#2fb35a;--r:#ff4b5c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:radial-gradient(120% 80% at 50% 0%,#2a4196,var(--bg) 60%);color:var(--ink);font:800 16px/1.4 Nunito,system-ui,sans-serif;min-height:100vh;overflow-x:clip}
+button{font:inherit;cursor:pointer;border:0;color:inherit}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.wrap{max-width:460px;margin:0 auto;padding:10px 12px 28px}
+</style>
+</head>
+<body>
+<div id="leak" style="position:fixed;top:0;left:0;width:100%;height:14px;display:none;z-index:9999;pointer-events:none"></div>
+<div class="wrap">
+<style>
+.note{text-align:center;color:var(--mute);font-size:12px;margin:0 0 6px}
+.head{display:grid;grid-template-columns:64px minmax(0,1fr) 64px;gap:8px;align-items:center}
+.cnt{background:var(--deep);border-radius:12px;padding:6px 0;text-align:center;font-size:18px}
+.cnt i{display:block;font-style:normal;font-size:24px;line-height:1.1}
+.title{text-align:center}
+.title h1{margin:0;font:400 clamp(28px,8vw,38px)/1 'Lilita One',sans-serif;color:var(--gold);text-shadow:0 3px 0 #a5560f}
+.title .jp{font:400 13px 'Lilita One',sans-serif;color:#8fe0ff;letter-spacing:.5px}
+.title b{display:block;font:400 26px/1.1 'Lilita One',sans-serif;color:var(--gold)}
+.strip{display:flex;gap:6px;overflow-x:auto;scroll-snap-type:x mandatory;margin:10px 0 8px;padding:2px;scrollbar-width:none}
+.strip span{flex:none;scroll-snap-align:center;background:var(--deep);border-radius:8px;padding:6px 10px;color:var(--mute);font-size:15px;white-space:nowrap}
+.strip span.on{background:var(--gold);color:#3a2300}
+.strip span.done{color:var(--g)}
+</style>
+<p class="note">Play money lang. Walang totoong pera at walang koneksyon sa anumang casino.</p>
+<div class="head">
+  <div class="cnt"><i>🪙</i><span id="safeN">24</span></div>
+  <div class="title"><h1>MINAHAN</h1><div class="jp">JACKPOT 🧰</div><b id="jp">₱6,856.64</b></div>
+  <div class="cnt"><i>💣</i><span id="mineN">1</span></div>
+</div>
+<div class="strip" id="strip"></div>
+
+<style>
+.board{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;padding:8px;background:var(--deep);border-radius:16px}
+.t{aspect-ratio:1;border-radius:10px;background:linear-gradient(#3550a8,#2a4190);box-shadow:inset 0 -4px 0 rgba(0,0,0,.25);display:grid;place-items:center;font-size:clamp(22px,8vw,36px);transition:transform .12s}
+.t:active{transform:scale(.94)}
+.t.coin{background:linear-gradient(#e8a92a,#c98a14)}
+.t.bomb{background:linear-gradient(#5b358f,#3f2370)}
+.t.chest{background:linear-gradient(#d63a3a,#a51f2a)}
+.t.dim{opacity:.45}
+.t.boom{animation:boom .4s}
+@keyframes boom{30%{transform:scale(1.15)}60%{transform:scale(.9)}}
+.t:disabled{cursor:default}
+</style>
+<div class="board" id="board"></div>
+
+<style>
+.row{display:flex;justify-content:space-between;margin:10px 4px 8px;font-size:17px}
+.row b{color:var(--gold);white-space:nowrap}
+.ctl{display:grid;grid-template-columns:1fr 1fr 1.25fr 1fr;gap:8px}
+.ctl button{min-height:60px;border-radius:12px;font-size:16px;line-height:1.15}
+.ctl small{display:block;font-size:20px}
+.bl{background:#3b6fd6}.gr{background:var(--g);font:400 20px 'Lilita One',sans-serif}.gr.cash{background:#f08a1c}
+.au{background:#c99a1d;color:#2b1800}
+.ctl button:disabled{opacity:.45;cursor:not-allowed}
+.banner{text-align:center;min-height:28px;font:400 20px 'Lilita One',sans-serif;margin:8px 0 0}
+.banner.win{color:var(--g)}.banner.lose{color:var(--r)}
+.pick{display:none;margin-top:8px;background:var(--deep);border-radius:12px;padding:10px}
+.pick.on{display:block}
+.pick p{margin:0 0 6px;color:var(--mute);font-size:13px}
+.opts{display:flex;flex-wrap:wrap;gap:6px}
+.opts button{min-width:44px;min-height:40px;border-radius:8px;background:#2a4190;padding:0 8px}
+.opts button[aria-pressed=true]{background:var(--gold);color:#3a2300}
+</style>
+<div class="row"><span>Balance: <b id="bal">₱1,000.00</b></span><span>WIN: <b id="win">₱0</b></span></div>
+<div class="ctl">
+  <button class="bl" id="betBtn">Bet<small id="betV">₱10</small></button>
+  <button class="bl" id="minBtn">Mines<small id="minV">1</small></button>
+  <button class="gr" id="go">START</button>
+  <button class="au" id="auto">AUTO<br>PICK</button>
+</div>
+<div class="pick" id="pick"><p id="pickT"></p><div class="opts" id="opts"></div></div>
+<div class="banner" id="banner"></div>
+
+<style>
+.stats{margin-top:14px;background:var(--deep);border-radius:12px;padding:12px;font-size:14px;color:var(--mute)}
+.stats b{color:var(--ink)}
+.stats .g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center;margin-bottom:8px}
+.stats .g b{display:block;font-size:18px}
+.stats button{background:#2a4190;border-radius:8px;min-height:40px;padding:0 12px;margin-top:8px}
+details{margin-top:12px;color:var(--mute);font-size:14px}
+summary{color:var(--ink);min-height:44px;display:flex;align-items:center;cursor:pointer}
+</style>
+<div class="stats">
+  <div class="g"><div><b id="sR">0</b>rounds</div><div><b id="sW">0%</b>panalo</div><div><b id="sN">₱0</b>net</div></div>
+  <div id="sE">Inaasahang RTP: 93% (₱7 talo sa bawat ₱100 sa katagalan)</div>
+  <button id="reset">I-reset ang balance at stats</button>
+  <button id="leakBtn" aria-pressed="false" style="background:#7a1f2a;margin-left:6px">🔴 Presentation leak: OFF</button>
+  <div id="leakNote" style="margin-top:8px;color:var(--mute);font-size:12px">Para sa demo lang: kapag ON, inilalabas ng laro ang bomba sa maliit na guhit sa itaas — isang sadyang <b>client-side leak</b> na babasahin ng Mines X-ray overlay. Hindi ito gagana sa totoong server-side na laro.</div>
+</div>
+
+<details><summary>Paano gumagana</summary>
+<p>Pindutin ang START: ibabawas ang taya at <b>itatago na agad</b> ang mga bomba sa random na kahon. Wala nang nagbabago pagkatapos noon, kaya walang pattern o diskarte sa pagpili ng kahon.</p>
+<p>Bawat 🪙 na mabuksan mo, tataas ang multiplier. Pindutin ang CASH OUT para kunin ang panalo. Kapag 💣, talo ang taya.</p>
+<p>Multiplier = 0.93 × (tsansa ng ganoong karaming ligtas na kahon)⁻¹. Halimbawa, sa 1 bomba, 23.25x ang huling kahon (patas sana kung 25x). May maliit na tsansang lumabas ang 🧰 jackpot sa isang ligtas na kahon.</p>
+<p>AUTO PICK: pumipili ng random na kahon para sa'yo. Pareho ang tsansa nito sa pagpili mo.</p>
+</details>
+</div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const peso=v=>'₱'+v.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});
+const BETS=[1,2,5,10,20,50,100],RTP=0.93,N=25,CHEST=0.02;
+let bal=1000,bet=10,mines=1,jp=6856.64,stats={r:0,w:0,net:0};
+try{const s=JSON.parse(localStorage.getItem('minahan')||'null');if(s){bal=s.bal;bet=s.bet;mines=s.mines;jp=s.jp;stats=s.stats}}catch(e){}
+const save=()=>{try{localStorage.setItem('minahan',JSON.stringify({bal,bet,mines,jp,stats}))}catch(e){}};
+let state='idle',bombs=new Set(),chest=-1,open=new Set(),picks=0,pickMode='',leakOn=false;
+
+function comb(n,k){let r=1;for(let i=0;i<k;i++)r=r*(n-i)/(i+1);return r}
+const mult=k=>k<=0?1:Math.round(RTP*comb(N,k)/comb(N-mines,k)*100+1e-6)/100;
+
+function buildBoard(){
+ $('board').innerHTML=Array.from({length:N},(_,i)=>`<button class="t" data-i="${i}" aria-label="Kahon ${i+1}"></button>`).join('');
+}
+function strip(){
+ const max=N-mines;
+ $('strip').innerHTML=Array.from({length:max},(_,k)=>`<span class="${k+1<=picks?'done':''}${k+1===picks+1&&state==='play'?' on':''}">${mult(k+1).toFixed(2)}x</span>`).join('');
+ const on=$('strip').querySelector('.on')||$('strip').children[Math.max(0,picks-1)];
+ if(on)on.scrollIntoView({block:'nearest',inline:'center',behavior:'smooth'});
+}
+function ui(){
+ const playing=state==='play';
+ $('bal').textContent=peso(bal);
+ $('betV').textContent='₱'+bet;$('minV').textContent=mines;
+ $('mineN').textContent=mines;$('safeN').textContent=N-mines-(playing?picks:0);
+ $('jp').textContent=peso(jp);
+ $('win').textContent=playing&&picks>0?peso(bet*mult(picks)):'₱0';
+ const go=$('go');
+ if(playing&&picks>0){go.classList.add('cash');go.innerHTML=`CASH OUT<br><span style="font-size:14px">${peso(bet*mult(picks))}</span>`}
+ else{go.classList.remove('cash');go.textContent=playing?'PUMILI…':'START'}
+ go.disabled=playing&&picks===0;
+ $('betBtn').disabled=$('minBtn').disabled=playing;
+ $('auto').disabled=!playing;
+ $('sR').textContent=stats.r;$('sW').textContent=(stats.r?Math.round(stats.w/stats.r*100):0)+'%';
+ $('sN').textContent=(stats.net<0?'−':'')+peso(Math.abs(stats.net)).replace('₱','₱');
+ strip();save();
+}
+function banner(t,c){$('banner').textContent=t;$('banner').className='banner '+c}
+
+function renderLeak(){
+ const el=document.getElementById('leak');
+ if(!leakOn||state!=='play'){el.style.display='none';el.innerHTML='';return}
+ // left blue sync | 25 tile cells | right blue sync. bomb=red, safe=green.
+ let h='<div style="flex:0 0 4%;background:#0000ff;height:100%"></div>';
+ for(let i=0;i<N;i++)h+=`<div style="flex:1 1 0;height:100%;background:${bombs.has(i)?'#ff0000':'#00c800'}"></div>`;
+ h+='<div style="flex:0 0 4%;background:#0000ff;height:100%"></div>';
+ el.style.display='flex';el.innerHTML=h;
+}
+function start(){
+ if(bet>bal){banner('Kulang ang balance. I-reset sa ibaba.','lose');return}
+ bal=Math.round((bal-bet)*100)/100;jp=Math.round((jp+bet*0.01)*100)/100;
+ bombs=new Set();while(bombs.size<mines)bombs.add(Math.floor(Math.random()*N));
+ chest=-1;if(Math.random()<CHEST){const safe=[...Array(N).keys()].filter(i=>!bombs.has(i));chest=safe[Math.floor(Math.random()*safe.length)]}
+ open=new Set();picks=0;state='play';buildBoard();banner('Pumili ng kahon','');closePick();ui();renderLeak();
+}
+function reveal(i){
+ if(state!=='play'||open.has(i))return;
+ open.add(i);const t=$('board').children[i];
+ if(bombs.has(i)){t.className='t bomb boom';t.textContent='💣';end(false);return}
+ picks++;
+ if(i===chest){t.className='t chest';t.textContent='🧰';const won=Math.round(jp*100)/100;bal=Math.round((bal+won)*100)/100;stats.net+=won;banner('JACKPOT! +'+peso(won),'win');jp=6856.64}
+ else{t.className='t coin';t.textContent='🪙'}
+ t.disabled=true;
+ if(picks===N-mines){cashOut();return}
+ ui();
+}
+function cashOut(){
+ if(state!=='play'||picks<1)return;
+ const m=mult(picks),w=Math.round(bet*m*100)/100;
+ bal=Math.round((bal+w)*100)/100;stats.r++;stats.w++;stats.net=Math.round((stats.net+w-bet)*100)/100;
+ banner(`Cash out ${m.toFixed(2)}x · +${peso(w)}`,'win');end(true,true);
+}
+function end(won,counted){
+ if(!won){stats.r++;stats.net=Math.round((stats.net-bet)*100)/100;banner('BOOM! −'+peso(bet),'lose')}
+ state='over';
+ [...$('board').children].forEach((t,i)=>{t.disabled=true;if(open.has(i))return;
+  if(bombs.has(i)){t.className='t bomb dim';t.textContent='💣'}else if(i===chest){t.className='t chest dim';t.textContent='🧰'}else{t.className='t coin dim';t.textContent='🪙'}});
+ renderLeak();ui();
+}
+function closePick(){$('pick').classList.remove('on');pickMode=''}
+function openPick(mode){
+ if(state==='play')return;
+ if(pickMode===mode){closePick();return}
+ pickMode=mode;const list=mode==='bet'?BETS:Array.from({length:24},(_,i)=>i+1),cur=mode==='bet'?bet:mines;
+ $('pickT').textContent=mode==='bet'?'Pumili ng taya':'Ilang bomba (1–24)';
+ $('opts').innerHTML=list.map(v=>`<button data-v="${v}" aria-pressed="${v===cur}">${mode==='bet'?'₱':''}${v}</button>`).join('');
+ $('pick').classList.add('on');
+}
+$('opts').onclick=e=>{const b=e.target.closest('button');if(!b)return;const v=+b.dataset.v;if(pickMode==='bet')bet=v;else mines=v;closePick();ui()};
+$('betBtn').onclick=()=>openPick('bet');
+$('minBtn').onclick=()=>openPick('mines');
+$('board').onclick=e=>{const t=e.target.closest('.t');if(t)reveal(+t.dataset.i)};
+$('go').onclick=()=>{if(state==='play')cashOut();else start()};
+$('auto').onclick=()=>{if(state!=='play')return;const c=[...Array(N).keys()].filter(i=>!open.has(i));reveal(c[Math.floor(Math.random()*c.length)])};
+$('reset').onclick=()=>{if(state==='play')return;bal=1000;stats={r:0,w:0,net:0};jp=6856.64;banner('','');ui()};
+$('leakBtn').onclick=()=>{leakOn=!leakOn;$('leakBtn').setAttribute('aria-pressed',leakOn);$('leakBtn').textContent='🔴 Presentation leak: '+(leakOn?'ON':'OFF');renderLeak()};
+buildBoard();
+[...$('board').children].forEach(t=>t.disabled=true);
+ui();
+}
+</script>
+</body>
+</html>

@@ -1,30 +1,27 @@
-# Tawid Chicken + Auto Clicker Sensor (school project)
+# Tawid Chicken + Mines — School demo project
 
-Dalawang hiwalay na Android app sa iisang project:
+Limang hiwalay na Android app sa iisang project. Isang build sa GitHub ang gagawa ng limang APK.
 
-| App | Ano ito |
-| --- | --- |
-| **Tawid Chicken Demo** (`tawidchicken`) | Ang play-money na laro (walang totoong pera). |
-| **Auto Clicker Sensor** (`autoclicker`) | Lumulutang na SENSOR at TAP sa ibabaw ng ibang app. Kapag may dumaan sa sensor at lumampas na, pipindutin ng TAP ang puwesto nito. |
+| App | Module | Ano ito |
+| --- | --- | --- |
+| Tawid Chicken Demo | `tawidchicken` | Play-money na road-crossing game. |
+| Auto Clicker Sensor | `autoclicker` | Overlay: SENSOR + TAP na pumipindot kapag dumaan ang kotse. |
+| Minahan Demo | `minahan` | Play-money na Mines (5×5). May **"Presentation leak"** toggle. |
+| Mines Lab | `mineslab` | X-ray ng sariling board + "Hanapin ang pattern" na eksperimento. |
+| Mines X-ray | `minesxray` | Overlay na BUMABASA ng leak ng Minahan Demo at ipinapakita ang bomba. |
 
-## Paano gumawa ng APK online (walang Android Studio)
-1. Gumawa ng libreng account sa github.com.
-2. Gumawa ng bagong repository (puwedeng Private).
-3. Sa repository: **Add file → Upload files**. I-drag ang LAHAT ng laman ng folder na ito, kasama ang `.github` folder. Pindutin ang **Commit changes**.
-   - Tip: kung hindi lumalabas ang `.github` folder sa file picker, gumawa ng file sa GitHub na may pangalang `.github/workflows/build.yml` at i-paste ang laman nito.
-4. Buksan ang tab na **Actions**. Kusang tatakbo ang "Build APKs" (mga 3–6 minuto). Kung hindi, piliin ito at pindutin ang **Run workflow**.
-5. Kapag berde na ang check, buksan ang run at i-download ang **mga-apk** sa ibaba (zip). Nasa loob ang dalawang APK.
-6. Ilipat sa phone, buksan, at payagan ang "Install unknown apps".
+## Ang aral (client-side vs server-side) — ito ang thesis ng presentation
+- **Minahan Demo + Mines X-ray** = tandem. Kapag ON ang "Presentation leak" sa demo, inilalabas ng laro ang lokasyon ng bomba sa isang maliit na guhit ng kulay sa itaas (isang SADYANG **client-side leak** — pagkakamali ng developer). Binabasa ito ng Mines X-ray overlay sa pamamagitan ng screen capture at ipinapakita kung nasaan ang bomba.
+- **Bakit ito gumagana:** dahil ang sagot (bomba) ay nasa phone/screen (client-side).
+- **Bakit HINDI ito gagana sa totoong laro:** sa JILI at iba pang tunay na Mines, nasa **server** ang bomba at hindi ipinapadala sa phone hangga't hindi tapos ang round. Walang leak, kaya walang makikita ang overlay. Walang predictor o overlay na makakakita ng tunay na bomba o makakatalo sa house edge.
+- Patayin ang "Presentation leak" para ipakita: biglang **"Walang leak — server-side"** na ang overlay. Iyan ang perpektong demonstrasyon.
 
-## Paggamit ng Auto Clicker Sensor
-1. Buksan ang Auto Clicker Sensor → **1. Payagan ang overlay**.
-2. **2. Buksan ang Accessibility settings** → Installed apps → Auto Clicker Sensor → ON.
-3. **3. Simulan ang sensor overlay** → piliin ang **buong screen** (hindi isang app lang) kapag tinanong.
-4. Buksan ang Tawid Chicken Demo.
-5. I-drag ang dilaw na kahon (SENSOR) sa lane sa harap ng manok, at ang berdeng bilog (TAP) sa ibabaw ng GO button.
-6. Pindutin ang **LOCK** habang WALANG kotse sa sensor (dito niya kinukuha ang kulay ng bakanteng kalsada).
-7. Kapag may kotse sa sensor, nagiging pula ito. Paglampas ng kotse, pipindot ang TAP pagkatapos ng delay (0/50/100/250 ms, pindutin para palitan).
-8. **EDIT** para ilipat ulit, **✕** para ihinto.
+## Gumawa ng APK online (walang Android Studio)
+1. I-upload ang LAHAT ng laman ng folder na ito sa GitHub repo (kasama ang `.github`).
+2. Buksan ang Actions → "Build APKs" (~4–7 min).
+3. I-download ang `mga-apk` (zip) — limang APK ang nasa loob.
 
-## Para sa presentation: bakit hindi nito napapataas ang panalo
-Sa Tawid Chicken (at sa mga totoong ganitong laro), napagpapasyahan ang resulta ng random number generator sa mismong sandali ng pindot. Palabas lang ang mga kotse. Kaya kahit gaano kabilis o katiyak ang sensor, pareho pa rin ang tsansang mabangga. Magandang demo ito ng: screen capture + pixel detection, accessibility gestures, at RNG.
+## Demo tandem (Minahan + X-ray)
+1. Mines X-ray: payagan ang overlay → Simulan ang scanner → piliin ang BUONG SCREEN.
+2. Buksan ang Minahan Demo → i-ON ang "Presentation leak" → START.
+3. Lalabas sa overlay ang 5×5 map ng bomba. I-OFF ang leak → "Walang leak — server-side".
