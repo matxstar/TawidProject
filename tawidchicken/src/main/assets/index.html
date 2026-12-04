@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="tl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Manok Tawid Demo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: arcade, playful, quick — a street game at night
+   IDEA: a road-crossing arcade cabinet; the road is the screen
+   PICTURE: side-scrolling road, cars racing down lanes, chicken hopping right
+   COLOUR and TYPE: asphalt #23252b, road-paint yellow #ffd23f, brake red #ff4b3e, cash green #3ddc84; Lilita One + Nunito
+   LAYOUT: balance bar, big road canvas, controls under it; stacks on phone */
+:root{color-scheme:dark;--bg:#17181c;--panel:#23252b;--ink:#f4f1e8;--mute:#a7a59c;--y:#ffd23f;--r:#ff4b3e;--g:#3ddc84;--line:#34363e}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:600 16px/1.45 Nunito,system-ui,sans-serif;overflow-x:clip}
+button,input,select{font:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:12px max(3vw,12px);max-width:1100px;margin:0 auto}
+h1{font:400 clamp(24px,5vw,34px)/1.05 'Lilita One',sans-serif;margin:0;color:var(--y);letter-spacing:.5px}
+.bal{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:6px 14px;text-align:right}
+.bal small{display:block;color:var(--mute);font-size:13px}
+.bal b{font:400 22px 'Lilita One',sans-serif;color:var(--g);white-space:nowrap}
+.note{max-width:1100px;margin:0 auto;padding:0 max(3vw,12px);color:var(--mute);font-size:13px}
+</style>
+<header class="top">
+  <h1>Manok Tawid</h1>
+  <div class="bal"><small>Play money (hindi totoong pera)</small><b id="bal">₱1,000.00</b></div>
+</header>
+<p class="note">Demo lang ito. Walang totoong pera, at walang koneksyon sa anumang casino.</p>
+
+<style>
+.stage{max-width:1100px;margin:10px auto 0;padding:0 max(3vw,12px)}
+.fig{position:relative;height:clamp(300px,52vh,460px);border-radius:18px;overflow:hidden;background:#2b2d33;border:2px solid var(--line)}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.banner{position:absolute;left:50%;top:18px;transform:translateX(-50%);padding:8px 18px;border-radius:999px;font:400 20px 'Lilita One',sans-serif;white-space:nowrap;opacity:0;transition:opacity .2s;pointer-events:none}
+.banner.on{opacity:1}.banner.win{background:var(--g);color:#0b2a17}.banner.lose{background:var(--r);color:#fff}
+</style>
+<section class="stage">
+  <div class="fig" id="fig"><canvas id="cv"></canvas><div class="banner" id="banner"></div></div>
+</section>
+
+<style>
+.ctl{max-width:1100px;margin:0 auto;padding:14px max(3vw,12px) 8px;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px}
+label.l{display:block;color:var(--mute);font-size:13px;margin-bottom:6px}
+.betrow{display:flex;gap:8px;align-items:center}
+.betrow input{flex:1;height:46px;border-radius:12px;border:1px solid var(--line);background:#16171b;color:var(--ink);padding:0 12px;font-size:18px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip,.seg button{height:40px;min-width:44px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:#2f3138;color:var(--ink);cursor:pointer}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.seg button[aria-pressed=true]{background:var(--y);color:#1b1b1b;border-color:var(--y)}
+button:disabled,input:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible{outline:3px solid var(--y);outline-offset:2px}
+.acts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin-top:12px}
+.big{height:58px;border:0;border-radius:14px;font:400 22px 'Lilita One',sans-serif;cursor:pointer}
+.go{background:var(--y);color:#1b1b1b}.cash{background:var(--g);color:#0b2a17}
+.cash small{display:block;font:800 13px Nunito,sans-serif}
+.info{display:flex;justify-content:space-between;color:var(--mute);font-size:13px;margin-top:8px;gap:8px;flex-wrap:wrap}
+@media(max-width:700px){.ctl{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="ctl">
+  <div class="card">
+    <label class="l" for="bet">Taya (₱1 – ₱5,000)</label>
+    <div class="betrow"><input id="bet" type="number" inputmode="decimal" min="1" max="5000" step="1" value="15"></div>
+    <div class="chips" id="chips"></div>
+    <label class="l" style="margin-top:12px">Difficulty</label>
+    <div class="seg" id="seg"></div>
+    <div class="info"><span id="dinfo"></span><span id="maxw"></span></div>
+    <div id="skins" hidden></div>
+  </div>
+  <div class="card">
+    <div class="info" style="margin-top:0"><span>Lane: <b id="step" style="color:var(--ink)">0</b> / <span id="tot">0</span></span><span>Susunod: <b id="next" style="color:var(--y)">–</b></span></div>
+    <div class="acts">
+      <button class="big go" id="go">GO</button>
+      <button class="big cash" id="cash" disabled>CASH OUT<small id="cashv">₱0.00</small></button>
+    </div>
+    <div class="auto">
+      <div class="arow">
+        <label><span class="l">Rounds</span><select id="aRounds"><option>10</option><option selected>25</option><option>50</option><option>100</option></select></label>
+        <label><span class="l">Auto cash out sa</span><input id="aTarget" type="number" min="1.01" step="0.01" value="2"></label>
+        <label><span class="l">Hinto kung balance &lt;</span><input id="aStop" type="number" min="0" step="1" value="500"></label>
+      </div>
+      <button class="chip wide" id="auto">AUTOPLAY</button>
+      <div class="info" id="aInfo"></div>
+    </div>
+    <div class="info"><button class="chip" id="reset">I-reset ang balance</button><button class="chip" id="turbo" aria-pressed="false">⚡ Turbo</button><span>Space = GO · C = Cash out</span></div>
+  </div>
+</section>
+<style>
+.auto{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.arow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.arow label{display:block}.arow .l{font-size:12px;margin-bottom:4px;display:block;color:var(--mute)}
+.arow input,.arow select{width:100%;height:42px;border-radius:10px;border:1px solid var(--line);background:#16171b;color:var(--ink);padding:0 8px;font-size:16px}
+.wide{width:100%;margin-top:10px;height:44px;font-weight:800}
+#turbo[aria-pressed=true]{background:var(--y);color:#1b1b1b;border-color:var(--y)}
+.wide[aria-pressed=true]{background:var(--r);border-color:var(--r)}
+#skins button{font-size:14px;padding:0 6px}
+</style>
+
+<section class="hist">
+  <h2>Huling mga round</h2>
+  <div class="rows" id="hist"><span class="empty">Wala pa. Pindutin ang GO para magsimula.</span></div>
+  <details class="how"><summary>Paano gumagana</summary>
+  <p>Bawat GO, tatawid ang manok ng isang lane. Napagpapasyahan na sa random kung ligtas ito o mabubundol sa sandaling pindutin mo ang GO. Palabas lang ang mga sasakyan.</p>
+  <p><b>Easy</b> 28 lanes (max 14.54x) · <b>Normal</b> 24 lanes (max 43.15x) · <b>Hard</b> 20 lanes (max 19,659.1x). Mas maikli ang kalsada, mas mataas ang tsansang mabangga sa bawat lane.</p>
+  <p><b>⚡ Turbo:</b> Pinabibilis ang galaw ng manok at ang autoplay. Hindi nito binabago ang odds.</p>
+  <p>97% ang RTP: sa katagalan, mga ₱3 ang nawawala sa bawat ₱100 na tinataya.</p></details>
+</section>
+<style>.how{margin-top:16px;color:var(--mute);font-size:14px;max-width:70ch}.how summary{cursor:pointer;color:var(--ink);min-height:44px;display:flex;align-items:center}</style>
+
+<script>
+{
+/* Easy 28 lanes max 14.54x, Normal 24 max 43.15x, Hard 20 max 19,659.1x;
+   Hard lanes 1–2 = 1.21x, 1.53x (from the player's screenshot). Curve between is estimated. */
+const MODES=[
+ {k:'Easy',lanes:28,m1:1.01,m2:1.10,max:14.54,spd:[300,560],dens:.6},
+ {k:'Normal',lanes:24,m1:1.08,m2:1.24,max:43.15,spd:[380,720],dens:.9},
+ {k:'Hard',lanes:20,m1:1.21,m2:1.53,max:19659.1,spd:[480,900],dens:1.4}];
+const RTP=0.97,RUSH=0,EGG=0;
+for(const m of MODES){m.cap=m.max;m.egg=[1];m.er=[99,0];const L=m.lanes-1,g=Math.log(m.m2/m.m1),c=(Math.log(m.max/m.m1)-L*g)/(L*L-L),b=g-c;m.base=[1];for(let i=1;i<=m.lanes;i++){const k=i-1;m.base[i]=Math.round(m.m1*Math.exp(b*k+c*k*k)*100)/100}m.base[m.lanes]=m.max}
+const pSafe=(m,i)=>i===1?RTP/m.base[1]:m.base[i-1]/m.base[i];
+const SKINS=['Karaniwan','Koboy','Turista','Bigatin'];
+const peso=v=>'₱'+v.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),fig=$('fig');
+let W=0,H=0;
+let bal=1000;try{const s=parseFloat(localStorage.getItem('mt_bal'));if(s>=0)bal=s}catch(e){}
+let mode=MODES[1],skin=0,state='idle',step=0,bet=0,hist=[];
+let egg=null,boost=1,boostFrom=99;
+let chick={x:0,tx:0,dead:0,rush:0},cam=0,cars=[],killer=null,pending=null,barriers=new Set(),bannerT=0,shake=0;
+let auto={on:false,left:0,timer:0},turbo=false;
+const LW=()=>Math.max(78,Math.min(110,W/5.2));
+const laneX=i=>i*LW()+LW()/2;
+const save=()=>{try{localStorage.setItem('mt_bal',String(bal))}catch(e){}};
+const mult=i=>i<=0?1:Math.min(mode.cap,Math.round(mode.base[i]*(i>=boostFrom?boost:1)*100)/100);
+
+function resize(){const d=window.devicePixelRatio||1;W=fig.clientWidth;H=fig.clientHeight;cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0);chick.x=chick.tx=laneX(step)}
+const ro=new ResizeObserver(resize);ro.observe(fig);
+
+$('chips').innerHTML=['½','2×',1,5,10,15,50,100,500].map(v=>`<button class="chip" data-v="${v}">${typeof v==='number'?'₱'+v:v}</button>`).join('');
+$('seg').innerHTML=MODES.map((m,i)=>`<button data-i="${i}">${m.k}</button>`).join('');
+$('skins').innerHTML=SKINS.map((s,i)=>`<button data-i="${i}">${s}</button>`).join('');
+const free=()=>state==='idle'||state==='over';
+$('chips').onclick=e=>{const b=e.target.closest('button');if(!b||!free()||auto.on)return;let v=parseFloat($('bet').value)||1;const d=b.dataset.v;v=d==='½'?v/2:d==='2×'?v*2:parseFloat(d);$('bet').value=Math.max(1,Math.min(5000,Math.round(v*100)/100))};
+$('seg').onclick=e=>{const b=e.target.closest('button');if(!b||!free()||auto.on)return;mode=MODES[+b.dataset.i];newRoad();ui()};
+$('skins').onclick=e=>{const b=e.target.closest('button');if(!b||!free())return;skin=+b.dataset.i;ui()};
+$('turbo').onclick=()=>{turbo=!turbo;$('turbo').setAttribute('aria-pressed',turbo)};$('go').onclick=()=>go();$('cash').onclick=()=>cashOut();
+$('reset').onclick=()=>{if(!free()||auto.on)return;bal=1000;save();ui()};
+$('auto').onclick=()=>{if(auto.on){stopAuto('Itinigil ang autoplay');return}if(!free())return;auto={on:true,left:+$('aRounds').value,timer:.2};ui()};
+addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName))return;if(e.code==='Space'){e.preventDefault();if(!auto.on)go()}if((e.key==='c'||e.key==='C')&&!auto.on)cashOut()});
+function stopAuto(msg){auto.on=false;if(msg)$('aInfo').textContent=msg;ui()}
+
+function ui(){
+ const playing=!free();
+ $('bal').textContent=peso(bal);
+ $('step').textContent=step;$('tot').textContent=mode.lanes;
+ $('next').textContent=step<mode.lanes?mult(step+1).toFixed(2)+'x':'–';
+ $('cash').disabled=!(state==='play'&&step>0)||auto.on;
+ $('cashv').textContent=peso(state==='play'&&step>0?bet*mult(step):0);
+ $('go').disabled=state==='anim'||auto.on;
+ for(const id of['bet','reset','aRounds','aTarget','aStop'])$(id).disabled=playing||auto.on;
+ for(const b of $('seg').children){b.disabled=playing||auto.on;b.setAttribute('aria-pressed',MODES[+b.dataset.i]===mode)}
+ for(const b of $('skins').children){b.disabled=playing;b.setAttribute('aria-pressed',+b.dataset.i===skin)}
+ for(const b of $('chips').children)b.disabled=playing||auto.on;
+ const a=$('auto');a.textContent=auto.on?`STOP AUTOPLAY (${auto.left} natitira)`:'AUTOPLAY';a.setAttribute('aria-pressed',auto.on);
+ $('dinfo').textContent=`${mode.lanes} lanes · ${Math.round((1-pSafe(mode,1))*100)}% bundol sa 1st lane, papalaki hanggang ${Math.round((1-pSafe(mode,mode.lanes))*100)}% sa huli`;
+ $('maxw').textContent=`Max ${mode.cap.toLocaleString('en-PH')}x`;
+ $('hist').innerHTML=hist.length?hist.map(h=>`<span class="pill ${h.w?'w':'x'}">${h.w?'+'+peso(h.v):'−'+peso(h.v)} · ${h.m}</span>`).join(''):'<span class="empty">Wala pa. Pindutin ang GO para magsimula.</span>';
+}
+function banner(t,c){const b=$('banner');b.textContent=t;b.className='banner on '+c;bannerT=2}
+
+function newRoad(){step=0;chick={x:laneX(0),tx:laneX(0),dead:0,rush:0};cam=0;cars=[];killer=null;pending=null;barriers=new Set();egg=null;boost=1;boostFrom=99;state='idle'}
+
+function go(){
+ if(state==='anim')return;
+ if(free()){
+  const b=Math.round((parseFloat($('bet').value)||0)*100)/100;
+  if(b<1||b>5000){banner('Taya: ₱1 – ₱5,000','lose');if(auto.on)stopAuto('Mali ang taya');return}
+  if(b>bal){banner('Kulang ang balance','lose');if(auto.on)stopAuto('Kulang ang balance');return}
+  newRoad();bet=b;bal=Math.round((bal-bet)*100)/100;save();state='play';
+ }
+ if(state!=='play'||step>=mode.lanes)return;
+ // Rush: sometimes jump several lanes in one go
+ let n=1;const left=mode.lanes-step;
+ if(step>0&&left>=3&&Math.random()<RUSH)n=Math.min(left,2+Math.floor(Math.random()*3));
+ let to=step,dead=false;
+ for(let i=1;i<=n;i++){to=step+i;if(Math.random()>=pSafe(mode,to)){dead=true;break}}
+ const from=step;step=to;state='anim';
+ chick.tx=laneX(step);chick.rush=n>1;
+ if(n>1)banner(`RUSH! +${step-from} lanes`,'win');
+ cars=cars.filter(c=>c.lane<=from||c.lane>step);
+ if(dead){for(let i=from+1;i<step;i++)barriers.add(i);pending='kill'}
+ else{for(let i=from+1;i<=step;i++)barriers.add(i);pending='safe'}
+ ui();
+}
+function arrived(){
+ const p=pending;pending=null;
+ if(p==='kill'){const cy=H*.62;killer={lane:step,y:cy-200-Math.random()*60,v:2300,col:carCol()};return}
+ if(egg&&egg.lane===step){boost=egg.b;boostFrom=step;banner(`GOLDEN EGG ×${egg.b}!`,'win');egg=null}
+ else if(egg&&egg.lane<step){boost=egg.b;boostFrom=egg.lane;banner(`GOLDEN EGG ×${egg.b}!`,'win');egg=null}
+ state='play';
+ if(step>=mode.lanes){cashOut(true);return}
+ if(!egg&&boost===1&&Math.random()<EGG){const lo=Math.max(step+1,mode.er[0]),hi=Math.min(step+3,mode.er[1],mode.lanes);if(lo<=hi)egg={lane:lo+Math.floor(Math.random()*(hi-lo+1)),b:mode.egg[Math.floor(Math.random()*mode.egg.length)]}}
+ ui();
+}
+var cashOut=function(full){
+ if(state!=='play'||step<1)return;
+ const m=mult(step),win=Math.round(bet*m*100)/100;
+ bal=Math.round((bal+win)*100)/100;save();
+ hist.unshift({w:1,v:win,m:m.toFixed(2)+'x'});hist=hist.slice(0,12);
+ banner((full?'Nakatawid! ':'Cash out ')+m.toFixed(2)+'x · '+peso(win),'win');
+ state='over';roundDone();
+}
+var crash=function(){
+ chick.dead=1;state='over';shake=.35;
+ hist.unshift({w:0,v:bet,m:'lane '+step});hist=hist.slice(0,12);
+ banner('Nabangga! −'+peso(bet),'lose');roundDone();
+}
+function roundDone(){
+ if(auto.on){auto.left--;const stop=parseFloat($('aStop').value)||0;
+  if(auto.left<=0)stopAuto('Tapos ang autoplay');else if(bal<stop)stopAuto('Huminto: bumaba ang balance');else auto.timer=1.1}
+ ui();
+}
+function autoTick(dt){
+ if(!auto.on)return;auto.timer-=dt*(turbo?2.2:1);if(auto.timer>0)return;
+ if(free()){go();auto.timer=.45;return}
+ if(state==='play'){const t=parseFloat($('aTarget').value)||2;if(step>0&&mult(step)>=t)cashOut();else go();auto.timer=.45}
+}
+
+const COLS=['#4aa3ff','#ff7a45','#b86bff','#e8e8e8','#2ec4b6','#ff4b3e','#ffd23f'];
+const carCol=()=>COLS[Math.floor(Math.random()*COLS.length)];
+
+let last=performance.now();
+function frame(t){
+ const dt=Math.min(.05,(t-last)/1000);last=t;
+ const lw=LW(),cy=H*.62;
+ if(chick.x!==chick.tx){chick.x+=(chick.tx-chick.x)*Math.min(1,dt*(turbo?30:14));if(Math.abs(chick.tx-chick.x)<1.5){chick.x=chick.tx;if(pending)arrived()}}
+ else if(pending)arrived();
+ const target=Math.max(0,chick.x-W*.32);cam+=(target-cam)*Math.min(1,dt*6);
+ const first=Math.max(1,Math.floor(cam/lw)),lastL=Math.min(mode.lanes,Math.ceil((cam+W)/lw));
+ for(let i=first;i<=lastL;i++){
+  if(barriers.has(i)||i===step||(killer&&killer.lane===i))continue;
+  if(Math.random()<dt*mode.dens&&!cars.some(c=>c.lane===i&&c.y<80))cars.push({lane:i,y:-140,v:mode.spd[0]+Math.random()*(mode.spd[1]-mode.spd[0]),col:carCol()});
+ }
+ for(const c of cars)c.y+=c.v*dt;
+ cars=cars.filter(c=>c.y<H+160);
+ if(killer){killer.y+=killer.v*dt;if(!chick.dead&&killer.y+lw*1.05>=cy-14)crash();if(killer.y>H+200)killer=null}
+ if(bannerT>0){bannerT-=dt;if(bannerT<=0)$('banner').classList.remove('on')}
+ if(shake>0)shake-=dt;
+ autoTick(dt);
+ draw(lw,cy);requestAnimationFrame(frame);
+}
+
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect?ctx.roundRect(x,y,w,h,r):ctx.rect(x,y,w,h)}
+function draw(lw,cy){
+ ctx.save();ctx.clearRect(0,0,W,H);
+ const sx=shake>0?(Math.random()-.5)*12:0;ctx.translate(-cam+sx,0);
+ ctx.fillStyle='#5fae3a';ctx.fillRect(-lw*3,0,lw*4,H);ctx.fillStyle='#4f9a2f';for(let y=20;y<H;y+=90){ctx.beginPath();ctx.arc(lw*.3,y,14,0,Math.PI*2);ctx.arc(-lw*.6,y+45,18,0,Math.PI*2);ctx.fill()}ctx.fillStyle='#8a8d95';ctx.fillRect(lw-8,0,8,H);
+ for(let i=1;i<=mode.lanes;i++){
+  const x=i*lw;if(x>cam+W+lw||x<cam-lw*2)continue;
+  ctx.fillStyle='#2f3138';ctx.fillRect(x,0,lw,H);
+  ctx.fillStyle='rgba(255,255,255,.35)';for(let y=10;y<H;y+=42)ctx.fillRect(x+lw-2,y,3,22);
+  const passed=i<=step&&!(chick.dead&&i===step),cur=i===step+1&&state!=='over',boosted=i>=boostFrom;
+  ctx.fillStyle=passed?'#3ddc84':cur?'#ffd23f':boosted?'#7a5d12':'#45474f';
+  ctx.beginPath();ctx.arc(x+lw/2,cy,lw*.36,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle=passed||cur?'#141414':boosted?'#ffe08a':'#c9c7bf';ctx.font=`400 ${Math.round(lw*.16)}px 'Lilita One',sans-serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(mult(i).toFixed(2)+'x',x+lw/2,cy+1);
+  if(barriers.has(i)&&!(chick.dead&&i===step)){ctx.fillStyle='#ffd23f';rr(x+8,cy-lw*.75,lw-16,12,4);ctx.fill();ctx.fillStyle='#1b1b1b';for(let s=0;s<4;s++)ctx.fillRect(x+12+s*(lw-24)/4,cy-lw*.75,(lw-24)/8,12)}
+  if(egg&&egg.lane===i)eggDraw(x+lw/2,cy-lw*.62,lw,egg.b);
+ }
+ const fx=(mode.lanes+1)*lw;ctx.fillStyle='#5a5d66';ctx.fillRect(fx,0,lw*3,H);
+ for(let y=0;y<H;y+=16)for(let k=0;k<2;k++){ctx.fillStyle=((y/16+k)%2)?'#fff':'#111';ctx.fillRect(fx+k*8,y,8,16)}
+ for(const c of cars)car(c,lw);if(killer)car(killer,lw);
+ const hop=chick.x!==chick.tx?Math.abs(Math.cos((chick.x/lw)*Math.PI))*16:0;
+ chicken(chick.x,cy-hop,lw);
+ ctx.restore();
+}
+function eggDraw(x,y,lw,b){
+ ctx.fillStyle='rgba(255,210,63,.25)';ctx.beginPath();ctx.arc(x,y,lw*.26,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle='#ffc21a';ctx.beginPath();ctx.ellipse(x,y,lw*.13,lw*.17,0,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle='#fff3c2';ctx.beginPath();ctx.ellipse(x-lw*.04,y-lw*.06,lw*.03,lw*.05,-.4,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle='#ffd23f';ctx.font=`400 ${Math.round(lw*.15)}px 'Lilita One',sans-serif`;ctx.fillText('×'+b,x,y-lw*.3);
+}
+function car(c,lw){
+ const w=lw*.62,h=w*1.7,x=c.lane*lw+(lw-w)/2;
+ ctx.fillStyle='rgba(0,0,0,.3)';rr(x+4,c.y+6,w,h,10);ctx.fill();
+ ctx.fillStyle=c.col;rr(x,c.y,w,h,10);ctx.fill();
+ ctx.fillStyle='rgba(20,30,45,.8)';rr(x+5,c.y+h*.55,w-10,h*.22,5);ctx.fill();rr(x+5,c.y+h*.18,w-10,h*.16,5);ctx.fill();
+ ctx.fillStyle='#fff6b0';ctx.fillRect(x+4,c.y+h-6,8,4);ctx.fillRect(x+w-12,c.y+h-6,8,4);
+}
+function chicken(x,y,lw){
+ const s=lw/90;ctx.save();ctx.translate(x,y);ctx.scale(s,s);
+ if(chick.dead)ctx.scale(1.5,.35);
+ ctx.fillStyle='rgba(0,0,0,.25)';ctx.beginPath();ctx.ellipse(0,26,22,6,0,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle='#fff';ctx.beginPath();ctx.ellipse(0,4,22,20,0,0,Math.PI*2);ctx.fill();
+ ctx.beginPath();ctx.ellipse(10,-14,12,12,0,0,Math.PI*2);ctx.fill();
+ if(skin!==1&&skin!==3){ctx.fillStyle='#ff4b3e';ctx.beginPath();ctx.ellipse(8,-27,5,6,0,0,Math.PI*2);ctx.ellipse(14,-26,4,5,0,0,Math.PI*2);ctx.fill()}
+ ctx.fillStyle='#ffa31a';ctx.beginPath();ctx.moveTo(21,-15);ctx.lineTo(30,-11);ctx.lineTo(21,-8);ctx.fill();
+ ctx.fillStyle='#111';ctx.beginPath();ctx.arc(14,-16,2.4,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle='#e9e4d6';ctx.beginPath();ctx.ellipse(-6,6,11,8,-.4,0,Math.PI*2);ctx.fill();
+ ctx.strokeStyle='#ffa31a';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(-5,22);ctx.lineTo(-5,28);ctx.moveTo(5,22);ctx.lineTo(5,28);ctx.stroke();
+ if(skin===1){ctx.fillStyle='#8a5a2b';ctx.beginPath();ctx.ellipse(10,-24,17,4,0,0,Math.PI*2);ctx.fill();rr(2,-36,16,12,5);ctx.fill()}
+ if(skin===2){ctx.fillStyle='#111';rr(7,-20,16,6,3);ctx.fill();ctx.fillStyle='#2ec4b6';rr(-1,-30,22,7,4);ctx.fill();ctx.fillStyle='#ff7a45';ctx.fillRect(-8,-6,10,14)}
+ if(skin===3){ctx.fillStyle='#111';rr(1,-44,18,18,2);ctx.fill();ctx.fillRect(-3,-27,26,4);ctx.strokeStyle='#ffd23f';ctx.lineWidth=3;ctx.beginPath();ctx.arc(6,0,12,.3,2.6);ctx.stroke()}
+ ctx.restore();
+}
+newRoad();resize();ui();requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
