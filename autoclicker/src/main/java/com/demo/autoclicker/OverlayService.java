@@ -100,6 +100,7 @@ public class OverlayService extends Service {
         p.gravity = Gravity.TOP | Gravity.START;
         p.x = x;
         p.y = y;
+        p.alpha = 0.75f;
         return p;
     }
 
