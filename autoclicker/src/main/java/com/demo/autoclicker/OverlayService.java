@@ -30,21 +30,33 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.nio.ByteBuffer;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * Floating SENSOR box + TAP circle + small control bar.
- * The sensor watches the pixels under it (screen capture). When something
- * passes through it and then leaves, the TAP point is tapped after the chosen delay.
+ * Floating SENSOR boxes (add as many as you like with +) + one TAP circle + a control bar.
+ * The sensors watch the pixels under them (screen capture). When a car has passed through
+ * any sensor and ALL sensors are clear again, the TAP point is tapped after the chosen delay.
  */
 public class OverlayService extends Service {
     private static final long[] DELAYS = {0, 50, 100, 250};
+    private static final int MAX_SENSORS = 8;
+
+    /** One yellow box. */
+    private static class Sensor {
+        View view;
+        WindowManager.LayoutParams lp;
+        volatile int x, y;   // screen pixels
+        int[] base;          // colour of the empty road (capture thread only)
+        boolean lastHit;     // capture thread only
+    }
 
     private WindowManager wm;
-    private View sensor, target;
+    private final CopyOnWriteArrayList<Sensor> sensors = new CopyOnWriteArrayList<>();
+    private View target;
     private LinearLayout bar;
     private TextView stateTv;
     private Button lockBtn, delayBtn;
-    private WindowManager.LayoutParams sp, tp, bp;
+    private WindowManager.LayoutParams tp, bp;
 
     private MediaProjection projection;
     private VirtualDisplay display;
@@ -53,10 +65,9 @@ public class OverlayService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private int sensorPx, targetPx;
-    private volatile int sensX, sensY, tapX, tapY; // screen pixels
+    private volatile int tapX, tapY; // screen pixels
     private volatile boolean locked, needBase;
-    private int[] base;          // baseline colour of the empty road under the sensor
-    private boolean seen, lastHit;
+    private boolean seen;
     private int delayIdx = 1;
     private int taps;
 
@@ -100,7 +111,7 @@ public class OverlayService extends Service {
         p.gravity = Gravity.TOP | Gravity.START;
         p.x = x;
         p.y = y;
-        p.alpha = 0.75f;
+        p.alpha = 0.75f; // Android 12+ blocks taps through overlays that are more opaque than 0.8
         return p;
     }
 
@@ -109,11 +120,7 @@ public class OverlayService extends Service {
         sensorPx = dp(64);
         targetPx = dp(64);
 
-        sensor = new View(this);
-        sensor.setBackground(sensorBg(Color.YELLOW));
-        sp = params(sensorPx, sensorPx, dm.widthPixels / 2 - sensorPx / 2, dm.heightPixels / 4);
-        wm.addView(sensor, sp);
-        makeDraggable(sensor, sp);
+        addSensor();
 
         TextView t = new TextView(this);
         t.setText("TAP");
@@ -139,8 +146,7 @@ public class OverlayService extends Service {
         bar.setBackground(bg);
         stateTv = new TextView(this);
         stateTv.setTextColor(Color.WHITE);
-        stateTv.setText("EDIT");
-        stateTv.setPadding(0, 0, dp(8), 0);
+        stateTv.setPadding(0, 0, dp(6), 0);
         bar.addView(stateTv);
         lockBtn = smallButton("LOCK", v -> toggleLock());
         delayBtn = smallButton(DELAYS[delayIdx] + "ms", v -> {
@@ -148,13 +154,44 @@ public class OverlayService extends Service {
             delayBtn.setText(DELAYS[delayIdx] + "ms");
         });
         bar.addView(lockBtn);
+        bar.addView(smallButton("＋", v -> { if (!locked) addSensor(); }));
+        bar.addView(smallButton("－", v -> { if (!locked) removeSensor(); }));
         bar.addView(delayBtn);
         bar.addView(smallButton("✕", v -> stopSelf()));
         bp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, dp(12), dp(60));
         wm.addView(bar, bp);
         makeDraggable(bar, bp);
+        showState();
 
         main.postDelayed(this::readPositions, 300);
+    }
+
+    private void addSensor() {
+        if (sensors.size() >= MAX_SENSORS) return;
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int i = sensors.size();
+        Sensor s = new Sensor();
+        s.view = new View(this);
+        s.view.setBackground(sensorBg(Color.YELLOW));
+        s.lp = params(sensorPx, sensorPx,
+                dm.widthPixels / 2 - sensorPx / 2 + (i % 3 - 1) * dp(72),
+                dm.heightPixels / 4 + (i / 3) * dp(80));
+        wm.addView(s.view, s.lp);
+        makeDraggable(s.view, s.lp);
+        sensors.add(s);
+        main.postDelayed(this::readPositions, 100);
+        if (stateTv != null) showState();
+    }
+
+    private void removeSensor() {
+        if (sensors.size() <= 1) return;
+        Sensor s = sensors.remove(sensors.size() - 1);
+        try { wm.removeView(s.view); } catch (Exception ignored) { }
+        showState();
+    }
+
+    private void showState() {
+        stateTv.setText((locked ? "Nagbabantay" : "EDIT") + " · " + sensors.size() + " sensor");
     }
 
     private GradientDrawable sensorBg(int color) {
@@ -208,23 +245,30 @@ public class OverlayService extends Service {
 
     private void readPositions() {
         int[] a = new int[2];
-        sensor.getLocationOnScreen(a);
-        sensX = a[0]; sensY = a[1];
-        target.getLocationOnScreen(a);
-        tapX = a[0] + targetPx / 2; tapY = a[1] + targetPx / 2;
+        for (Sensor s : sensors) {
+            s.view.getLocationOnScreen(a);
+            s.x = a[0]; s.y = a[1];
+        }
+        if (target != null) {
+            target.getLocationOnScreen(a);
+            tapX = a[0] + targetPx / 2; tapY = a[1] + targetPx / 2;
+        }
     }
 
     private void toggleLock() {
         locked = !locked;
         int touch = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        if (locked) { sp.flags |= touch; tp.flags |= touch; } else { sp.flags &= ~touch; tp.flags &= ~touch; }
-        wm.updateViewLayout(sensor, sp);
+        for (Sensor s : sensors) {
+            if (locked) s.lp.flags |= touch; else s.lp.flags &= ~touch;
+            wm.updateViewLayout(s.view, s.lp);
+        }
+        if (locked) tp.flags |= touch; else tp.flags &= ~touch;
         wm.updateViewLayout(target, tp);
         readPositions();
         seen = false;
         needBase = locked;
         lockBtn.setText(locked ? "EDIT" : "LOCK");
-        stateTv.setText(locked ? "Nagbabantay" : "EDIT");
+        showState();
     }
 
     // ---------- screen capture + detection ----------
@@ -258,42 +302,58 @@ public class OverlayService extends Service {
         ByteBuffer buf = plane.getBuffer();
         int ps = plane.getPixelStride(), rs = plane.getRowStride();
         int inset = sensorPx / 5; // skip the dashed border of our own box
-        int x0 = Math.max(0, sensX + inset), y0 = Math.max(0, sensY + inset);
-        int x1 = Math.min(w - 1, sensX + sensorPx - inset), y1 = Math.min(h - 1, sensY + sensorPx - inset);
-        if (x1 <= x0 || y1 <= y0) return;
 
-        if (needBase) { // remember what the empty road looks like
-            long r = 0, g = 0, b = 0; int n = 0;
-            for (int y = y0; y < y1; y += 3) for (int x = x0; x < x1; x += 3) {
-                int i = y * rs + x * ps;
-                r += buf.get(i) & 255; g += buf.get(i + 1) & 255; b += buf.get(i + 2) & 255; n++;
-            }
-            base = new int[]{(int) (r / n), (int) (g / n), (int) (b / n)};
+        if (needBase) { // remember what the empty road looks like under every sensor
+            for (Sensor s : sensors) s.base = average(buf, ps, rs, s, inset, w, h);
             needBase = false;
             return;
         }
-        if (!locked || base == null) return;
+        if (!locked) return;
 
-        int n = 0, diff = 0;
-        for (int y = y0; y < y1; y += 3) for (int x = x0; x < x1; x += 3) {
-            int i = y * rs + x * ps;
-            int d = Math.abs((buf.get(i) & 255) - base[0]) + Math.abs((buf.get(i + 1) & 255) - base[1])
-                    + Math.abs((buf.get(i + 2) & 255) - base[2]);
-            if (d > 60) diff++;
-            n++;
+        boolean anyHit = false;
+        for (Sensor s : sensors) {
+            if (s.base == null) continue;
+            boolean hit = covered(buf, ps, rs, s, inset, w, h);
+            if (hit) anyHit = true;
+            if (hit != s.lastHit) {
+                s.lastHit = hit;
+                final View v = s.view;
+                main.post(() -> v.setBackground(sensorBg(hit ? Color.RED : Color.YELLOW)));
+            }
         }
-        boolean hit = diff > n / 4; // something covers a quarter of the box
-
-        if (hit != lastHit) {
-            lastHit = hit;
-            main.post(() -> sensor.setBackground(sensorBg(hit ? Color.RED : Color.YELLOW)));
-        }
-        if (hit) {
+        if (anyHit) {
             seen = true;
-        } else if (seen) { // car has passed: tap after the chosen delay
+        } else if (seen) { // a car went through and every sensor is clear: tap
             seen = false;
             main.postDelayed(this::fireTap, DELAYS[delayIdx]);
         }
+    }
+
+    private int[] average(ByteBuffer buf, int ps, int rs, Sensor s, int inset, int w, int h) {
+        int x0 = Math.max(0, s.x + inset), y0 = Math.max(0, s.y + inset);
+        int x1 = Math.min(w - 1, s.x + sensorPx - inset), y1 = Math.min(h - 1, s.y + sensorPx - inset);
+        if (x1 <= x0 || y1 <= y0) return null;
+        long r = 0, g = 0, b = 0; int n = 0;
+        for (int y = y0; y < y1; y += 3) for (int x = x0; x < x1; x += 3) {
+            int i = y * rs + x * ps;
+            r += buf.get(i) & 255; g += buf.get(i + 1) & 255; b += buf.get(i + 2) & 255; n++;
+        }
+        return new int[]{(int) (r / n), (int) (g / n), (int) (b / n)};
+    }
+
+    private boolean covered(ByteBuffer buf, int ps, int rs, Sensor s, int inset, int w, int h) {
+        int x0 = Math.max(0, s.x + inset), y0 = Math.max(0, s.y + inset);
+        int x1 = Math.min(w - 1, s.x + sensorPx - inset), y1 = Math.min(h - 1, s.y + sensorPx - inset);
+        if (x1 <= x0 || y1 <= y0) return false;
+        int n = 0, diff = 0;
+        for (int y = y0; y < y1; y += 3) for (int x = x0; x < x1; x += 3) {
+            int i = y * rs + x * ps;
+            int d = Math.abs((buf.get(i) & 255) - s.base[0]) + Math.abs((buf.get(i + 1) & 255) - s.base[1])
+                    + Math.abs((buf.get(i + 2) & 255) - s.base[2]);
+            if (d > 60) diff++;
+            n++;
+        }
+        return diff > n / 4; // something covers a quarter of the box
     }
 
     private void fireTap() {
@@ -301,13 +361,16 @@ public class OverlayService extends Service {
         if (cs == null) { stateTv.setText("I-on ang Accessibility"); return; }
         cs.tap(tapX, tapY);
         taps++;
-        stateTv.setText("TAP #" + taps);
+        stateTv.setText("TAP #" + taps + " · " + sensors.size() + " sensor");
     }
 
     @Override
     public void onDestroy() {
         main.removeCallbacksAndMessages(null);
-        for (View v : new View[]{sensor, target, bar}) {
+        for (Sensor s : sensors) {
+            try { wm.removeView(s.view); } catch (Exception ignored) { }
+        }
+        for (View v : new View[]{target, bar}) {
             if (v != null) try { wm.removeView(v); } catch (Exception ignored) { }
         }
         if (display != null) display.release();
