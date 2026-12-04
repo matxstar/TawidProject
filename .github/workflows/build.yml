@@ -19,3 +19,6 @@ jobs:
           path: |
             autoclicker/build/outputs/apk/debug/*.apk
             tawidchicken/build/outputs/apk/debug/*.apk
+            minahan/build/outputs/apk/debug/*.apk
+            mineslab/build/outputs/apk/debug/*.apk
+            minesxray/build/outputs/apk/debug/*.apk
