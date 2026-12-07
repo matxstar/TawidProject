@@ -1,5 +1,6 @@
 package com.demo.autoclicker;
 
+import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -166,12 +167,10 @@ public class OverlayService extends Service {
     // START COMMAND — Android 14 safe
     // =====================================================
 
+    @SuppressLint("NewApi")
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
 
-        // ⚠️ ALWAYS call startForeground() FIRST.
-        // Android 14 throws ForegroundServiceDidNotStartInTimeException
-        // if the service returns without calling startForeground().
         try {
             NotificationManager nm = getSystemService(NotificationManager.class);
 
@@ -204,8 +203,6 @@ public class OverlayService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-
-        // --- NOW handle the intent ---
 
         if (intent == null) {
             stopSelf();
@@ -1206,6 +1203,7 @@ public class OverlayService extends Service {
     // SCREEN CAPTURE
     // =====================================================
 
+    @SuppressLint("NewApi")
     private void setupCapture() {
 
         DisplayMetrics dm = new DisplayMetrics();
@@ -1332,7 +1330,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN DETECTION — per-sensor rising edge
+    // SCREEN DETECTION
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
