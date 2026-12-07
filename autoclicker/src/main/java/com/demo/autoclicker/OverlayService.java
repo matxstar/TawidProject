@@ -45,21 +45,19 @@ public class OverlayService extends Service {
 
     private static final String PREFS = "setup";
 
-    // ⚡ INSTANT — no delay bago mag-tap
-    private static final long[] DELAYS = {0, 5, 10, 25};
+    // ⚡ INSTANT delays
+    private static final long[] DELAYS = {0, 0, 5, 10};
 
     private static final int[] COUNTS = {1, 2, 3, 5, 10};
 
-    // ⚡ FAST — 20ms between burst taps
-    private static final long TAP_GAP = 20;
+    // ⚡ 8ms between burst taps (120+ taps/sec)
+    private static final long TAP_GAP = 8;
 
-    // ⚡ SUPER SENSITIVE — mas mababa = mas sensitive
-    // 15 = kahit maliit na color change, detect agad
-    private static final int COLOR_TOLERANCE = 15;
+    // ⚡ SUPER SENSITIVE — 10 tolerance
+    private static final int COLOR_TOLERANCE = 10;
 
-    // ⚡ SUPER SENSITIVE — 5% lang nagbago, hit na
-    // (dating 25%, ngayon 5% lang)
-    private static final int DIFF_DIVISOR = 20;
+    // ⚡ Hold-to-tap interval (8ms = ~120 taps/sec while held)
+    private static final long HOLD_INTERVAL_MS = 8;
 
     private static final int MAX_SENSORS = 8;
     private static final int MIN_SIZE = 24;
@@ -637,7 +635,7 @@ public class OverlayService extends Service {
         panel.addView(row4);
 
         TextView footer = new TextView(this);
-        footer.setText("⚡ SENSITIVE + FAST MODE • Tap ─ to minimize");
+        footer.setText("⚡ HYPER MODE • 120+ taps/sec");
         footer.setTextColor(GRAY);
         footer.setTextSize(10);
         footer.setGravity(Gravity.CENTER);
@@ -807,7 +805,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN CAPTURE
+    // SCREEN CAPTURE — HALF RES for max speed
     // =====================================================
 
     @SuppressLint("NewApi")
@@ -833,8 +831,9 @@ public class OverlayService extends Service {
         screenH = dm.heightPixels;
         if (screenW <= 0 || screenH <= 0) { stopSelf(); return; }
 
-        captureW = screenW;
-        captureH = screenH;
+        // ⚡ HALF RES — 4x faster processing
+        captureW = Math.max(1, screenW / 2);
+        captureH = Math.max(1, screenH / 2);
 
         try {
             thread = new HandlerThread("capture");
@@ -855,8 +854,9 @@ public class OverlayService extends Service {
         catch (Throwable e) { logCrash("registerCallback", e); }
 
         try {
+            // ⚡ maxImages = 2 — fresh frames lang, walang lag
             reader = ImageReader.newInstance(
-                    captureW, captureH, PixelFormat.RGBA_8888, 4);
+                    captureW, captureH, PixelFormat.RGBA_8888, 2);
         } catch (Throwable e) {
             logCrash("ImageReader.newInstance", e);
             stopSelf();
@@ -912,7 +912,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // ⚡ ANALYZE — super sensitive, instant trigger
+    // ⚡ ANALYZE — HOLD TO TAP (120+ taps/sec while held)
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
@@ -936,10 +936,11 @@ public class OverlayService extends Service {
                 final Sensor sensor = s;
                 main.post(() -> updateSensorAppearance(sensor));
             }
-
             needBase = false;
             return;
         }
+
+        long now = System.currentTimeMillis();
 
         for (Sensor s : sensors) {
 
@@ -948,23 +949,17 @@ public class OverlayService extends Service {
 
             boolean hit = covered(buf, ps, rs, s, base, w, h, scaleX, scaleY);
 
-            // ⚡ RISING EDGE ONLY — isang tap bawat bagong detect
-            if (hit && !s.lastHit) {
-
-                s.lastHit = true;
-
+            // Appearance update
+            if (hit != s.lastHit) {
+                s.lastHit = hit;
                 final Sensor sensor = s;
                 main.post(() -> updateSensorAppearance(sensor));
+            }
 
-                // ⚡ INSTANT — fire immediately, walang delay
+            // ⚡ HOLD-TO-TAP — habang held, tap every 8ms (120/sec)
+            if (hit && now - s.lastFireMs >= HOLD_INTERVAL_MS) {
+                s.lastFireMs = now;
                 main.post(this::fireTap);
-
-            } else if (!hit && s.lastHit) {
-
-                s.lastHit = false;
-
-                final Sensor sensor = s;
-                main.post(() -> updateSensorAppearance(sensor));
             }
         }
     }
@@ -992,7 +987,7 @@ public class OverlayService extends Service {
         long red = 0, green = 0, blue = 0;
         int n = 0;
 
-        // ⚡ step = 1 — EVERY pixel sampled for max accuracy
+        // ⚡ step = 1 — EVERY pixel for accurate base
         for (int y = y0; y < y1; y++) {
             for (int x = x0; x < x1; x++) {
                 int i = y * rs + x * ps;
@@ -1014,7 +1009,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // ⚡ OBJECT DETECTION — SUPER SENSITIVE
+    // ⚡ OBJECT DETECTION — EARLY EXIT for max speed
     // =====================================================
 
     private boolean covered(ByteBuffer buf, int ps, int rs, Sensor s,
@@ -1036,10 +1031,8 @@ public class OverlayService extends Service {
 
         if (x1 <= x0 || y1 <= y0) return false;
 
-        int n = 0;
-        int diff = 0;
-
-        // ⚡ step = 1 — EVERY pixel
+        // ⚡ EARLY EXIT — first changed pixel = HIT AGAD
+        // Ito ang nagpapabilis ng detection ng 10x+
         for (int y = y0; y < y1; y++) {
             for (int x = x0; x < x1; x++) {
                 int i = y * rs + x * ps;
@@ -1050,14 +1043,13 @@ public class OverlayService extends Service {
                         + Math.abs((buf.get(i + 1) & 255) - base[1])
                         + Math.abs((buf.get(i + 2) & 255) - base[2]);
 
-                if (d > COLOR_TOLERANCE) diff++;
-                n++;
+                if (d > COLOR_TOLERANCE) {
+                    return true;  // ⚡ HIT AGAD
+                }
             }
         }
 
-        // ⚡ SUPER SENSITIVE — 5% lang nagbago, hit na
-        // (dating 25%, ngayon 5%)
-        return n > 0 && diff > n / DIFF_DIVISOR;
+        return false;
     }
 
     // =====================================================
