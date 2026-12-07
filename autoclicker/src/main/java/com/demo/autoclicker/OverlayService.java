@@ -1200,7 +1200,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN CAPTURE
+    // SCREEN CAPTURE — Android 14 safe (DisplayManager)
     // =====================================================
 
     @SuppressLint("NewApi")
@@ -1209,16 +1209,18 @@ public class OverlayService extends Service {
         DisplayMetrics dm = new DisplayMetrics();
 
         try {
-            if (Build.VERSION.SDK_INT >= 30) {
-                Display d = getDisplay();
-                if (d == null) {
-                    stopSelf();
-                    return;
-                }
-                d.getRealMetrics(dm);
-            } else {
-                wm.getDefaultDisplay().getRealMetrics(dm);
+            // ✅ DisplayManager is valid on Service context — no getDisplay() crash
+            DisplayManager displayManager = getSystemService(DisplayManager.class);
+            Display systemDisplay = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+
+            if (systemDisplay == null) {
+                logCrash("setupCapture", new RuntimeException("Display is null"));
+                stopSelf();
+                return;
             }
+
+            systemDisplay.getRealMetrics(dm);
+
         } catch (Throwable e) {
             logCrash("getRealMetrics", e);
             stopSelf();
@@ -1274,9 +1276,7 @@ public class OverlayService extends Service {
 
         reader.setOnImageAvailableListener(
                 r -> {
-
                     Image img = null;
-
                     try {
                         img = r.acquireLatestImage();
                         if (img != null) {
@@ -1286,9 +1286,7 @@ public class OverlayService extends Service {
                         logCrash("analyze", e);
                     } finally {
                         if (img != null) {
-                            try {
-                                img.close();
-                            } catch (Throwable ignored) {}
+                            try { img.close(); } catch (Throwable ignored) {}
                         }
                     }
                 },
