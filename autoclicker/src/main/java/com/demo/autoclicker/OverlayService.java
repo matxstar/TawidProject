@@ -1190,7 +1190,6 @@ public class OverlayService extends Service {
 
         DisplayMetrics dm = new DisplayMetrics();
 
-        // CRASH FIX #1: getDefaultDisplay() throws on API 30+
         try {
             if (Build.VERSION.SDK_INT >= 30) {
                 Display d = getDisplay();
@@ -1216,7 +1215,7 @@ public class OverlayService extends Service {
             return;
         }
 
-        // CRASH FIX #2: downscale capture to halve memory
+        // Downscale capture to halve memory
         captureW = Math.max(1, screenW / 2);
         captureH = Math.max(1, screenH / 2);
 
@@ -1243,7 +1242,6 @@ public class OverlayService extends Service {
             logCrash("registerCallback", e);
         }
 
-        // CRASH FIX #3: catch OOM / IllegalArgument
         try {
             reader = ImageReader.newInstance(
                     captureW,
@@ -1349,7 +1347,7 @@ public class OverlayService extends Service {
 
         for (Sensor s : sensors) {
 
-            // CRASH FIX #5: snapshot base so another thread can't null it mid-read
+            // Snapshot base so another thread can't null it mid-read
             final int[] base = s.base;
             if (base == null) continue;
 
@@ -1503,7 +1501,6 @@ public class OverlayService extends Service {
 
         if (!locked) return;
 
-        // CRASH FIX #4: proper ClickService null + connected check
         final ClickService cs = ClickService.instance;
 
         if (cs == null || !cs.isConnected()) {
@@ -1597,7 +1594,6 @@ public class OverlayService extends Service {
 
         if (projection != null) {
             try { projection.stop(); } catch (Throwable ignored) {}
-            // CRASH FIX #6: null it out so re-start doesn't reuse dead projection
             projection = null;
         }
 
