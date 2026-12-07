@@ -68,6 +68,11 @@ public class OverlayService extends Service {
         TextView handle;
         WindowManager.LayoutParams lp;
 
+        // ⚡ DEDICATED TAP per sensor
+        TextView tapTarget;
+        WindowManager.LayoutParams tp;
+        volatile int tapX, tapY;
+
         volatile int x, y;
         int width, height;
 
@@ -84,7 +89,6 @@ public class OverlayService extends Service {
 
     private Sensor selectedSensor;
 
-    private View target;
     private LinearLayout panel;
     private LinearLayout header;
     private TextView stateTv;
@@ -97,7 +101,7 @@ public class OverlayService extends Service {
     private Button sensorSizeBtn;
     private Button targetSizeBtn;
 
-    private WindowManager.LayoutParams tp, bp;
+    private WindowManager.LayoutParams bp;
 
     private MediaProjection projection;
     private VirtualDisplay display;
@@ -106,8 +110,6 @@ public class OverlayService extends Service {
     private HandlerThread thread;
     private Handler bgHandler;
     private final Handler main = new Handler(Looper.getMainLooper());
-
-    private volatile int tapX, tapY;
 
     private volatile boolean locked;
     private volatile boolean needBase;
@@ -276,25 +278,6 @@ public class OverlayService extends Service {
             addSensor();
         }
 
-        TextView tap = new TextView(this);
-        tap.setText("TAP");
-        tap.setTextColor(Color.WHITE);
-        tap.setTextSize(13);
-        tap.setTypeface(null, 1);
-        tap.setGravity(Gravity.CENTER);
-        tap.setBackground(targetBackground());
-
-        target = tap;
-
-        tp = params(targetSize, targetSize,
-                dm.widthPixels - targetSize - dp(20),
-                dm.heightPixels - targetSize - dp(140));
-        tp.x = prefs.getInt("tx", tp.x);
-        tp.y = prefs.getInt("ty", tp.y);
-
-        safeAddView(target, tp);
-        makeDraggable(target, tp);
-
         createPanel();
 
         main.postDelayed(this::readPositions, 300);
@@ -321,7 +304,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SENSOR CREATION
+    // SENSOR CREATION — may dedicated TAP
     // =====================================================
 
     private void addSensor() {
@@ -344,6 +327,7 @@ public class OverlayService extends Service {
         s.width = clamp(width, dp(MIN_SIZE), dp(MAX_SIZE));
         s.height = clamp(height, dp(MIN_SIZE), dp(MAX_SIZE));
 
+        // === SENSOR VIEW ===
         FrameLayout container = new FrameLayout(this);
         container.setClipChildren(false);
         container.setClipToPadding(false);
@@ -373,12 +357,31 @@ public class OverlayService extends Service {
         makeSensorDraggable(s);
         makeSensorResizable(s);
 
+        // === DEDICATED TAP TARGET ===
+        TextView tap = new TextView(this);
+        tap.setText("TAP");
+        tap.setTextColor(Color.WHITE);
+        tap.setTextSize(11);
+        tap.setTypeface(null, 1);
+        tap.setGravity(Gravity.CENTER);
+        tap.setBackground(targetBackground());
+
+        s.tapTarget = tap;
+
+        // default position: right side ng screen, offset per sensor
+        int idx = sensors.size() - 1;
+        s.tp = params(targetSize, targetSize,
+                dp(20),
+                dp(100) + idx * (targetSize + dp(20)));
+        s.tp.x = dp(20);
+        s.tp.y = dp(100) + idx * (targetSize + dp(20));
+
+        safeAddView(s.tapTarget, s.tp);
+        makeDraggable(s.tapTarget, s.tp);
+
         if (selectedSensor == null) selectedSensor = s;
 
-        // ⚡ FIX: kung naka-lock, i-re-baseline ang bagong sensor
-        if (locked) {
-            needBase = true;
-        }
+        if (locked) needBase = true;
 
         updateSensorAppearance(s);
         main.postDelayed(this::readPositions, 100);
@@ -392,15 +395,19 @@ public class OverlayService extends Service {
         }
         Sensor s = selectedSensor;
         if (s == null) s = sensors.get(sensors.size() - 1);
+
         sensors.remove(s);
+
         safeRemove(s.view);
+        safeRemove(s.tapTarget);
+
         selectedSensor = sensors.get(sensors.size() - 1);
         updatePanel();
         saveSetup();
     }
 
     // =====================================================
-    // SENSOR APPEARANCE — direct, 0ms
+    // SENSOR APPEARANCE
     // =====================================================
 
     private void selectSensor(Sensor selected) {
@@ -413,16 +420,10 @@ public class OverlayService extends Service {
         if (s == null || s.border == null) return;
 
         int color;
-
-        if (s.lastHit) {
-            color = RED;
-        } else if (s == selectedSensor && !locked) {
-            color = CYAN;
-        } else if (s.base == null && locked) {
-            color = GRAY;
-        } else {
-            color = YELLOW;
-        }
+        if (s.lastHit) color = RED;
+        else if (s == selectedSensor && !locked) color = CYAN;
+        else if (s.base == null && locked) color = GRAY;
+        else color = YELLOW;
 
         try {
             s.border.setBackground(sensorBackground(color));
@@ -435,6 +436,14 @@ public class OverlayService extends Service {
         d.setColor(Color.TRANSPARENT);
         d.setCornerRadius(dp(5));
         d.setStroke(dp(3), color);
+        return d;
+    }
+
+    private GradientDrawable targetBackground() {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(0xCC28C76F);
+        d.setStroke(dp(3), Color.WHITE);
         return d;
     }
 
@@ -526,23 +535,21 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // TAP SIZE
+    // TAP SIZE — ina-adjust ang LAHAT ng TAP targets
     // =====================================================
-
-    private GradientDrawable targetBackground() {
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.OVAL);
-        d.setColor(0xCC28C76F);
-        d.setStroke(dp(3), Color.WHITE);
-        return d;
-    }
 
     private void changeTargetSize(int amount) {
         if (locked) return;
         targetSize = clamp(targetSize + dp(amount), dp(MIN_SIZE), dp(MAX_SIZE));
-        tp.width = targetSize;
-        tp.height = targetSize;
-        safeUpdate(target, tp);
+
+        for (Sensor s : sensors) {
+            if (s.tp != null) {
+                s.tp.width = targetSize;
+                s.tp.height = targetSize;
+                safeUpdate(s.tapTarget, s.tp);
+            }
+        }
+
         readPositions();
         saveSetup();
         updatePanel();
@@ -643,7 +650,7 @@ public class OverlayService extends Service {
         panel.addView(row4);
 
         TextView footer = new TextView(this);
-        footer.setText("⚡ HYPER MODE • 1/3 res • 250 taps/sec");
+        footer.setText("⚡ DEDICATED TAP per sensor");
         footer.setTextColor(GRAY);
         footer.setTextSize(10);
         footer.setGravity(Gravity.CENTER);
@@ -701,7 +708,7 @@ public class OverlayService extends Service {
             stateTv.setText(locked ? "● MONITORING ACTIVE" : "● EDIT MODE");
             stateTv.setTextColor(locked ? GREEN : YELLOW);
             if (selectedSensor != null && selectedTv != null) {
-                selectedTv.setText("Selected sensor  |  "
+                selectedTv.setText("Sensor "
                         + (sensors.indexOf(selectedSensor) + 1) + " / " + sensors.size()
                         + "     " + dpToInt(selectedSensor.width)
                         + " × " + dpToInt(selectedSensor.height) + " dp");
@@ -772,18 +779,21 @@ public class OverlayService extends Service {
         locked = !locked;
         int flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         for (Sensor s : sensors) {
-            if (locked) s.lp.flags |= flag;
-            else s.lp.flags &= ~flag;
+            if (locked) {
+                s.lp.flags |= flag;
+                s.tp.flags |= flag;
+            } else {
+                s.lp.flags &= ~flag;
+                s.tp.flags &= ~flag;
+            }
             safeUpdate(s.view, s.lp);
+            safeUpdate(s.tapTarget, s.tp);
             s.base = null;
             s.lastHit = false;
             s.lastFireMs = 0;
             s.lastHitTime = 0;
             updateSensorAppearance(s);
         }
-        if (locked) tp.flags |= flag;
-        else tp.flags &= ~flag;
-        safeUpdate(target, tp);
         needBase = locked;
         readPositions();
         updatePanel();
@@ -795,7 +805,7 @@ public class OverlayService extends Service {
     // =====================================================
 
     private void saveSetup() {
-        if (wm == null || tp == null) return;
+        if (wm == null) return;
         SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
         e.putInt("n", sensors.size());
         for (int i = 0; i < sensors.size(); i++) {
@@ -804,9 +814,9 @@ public class OverlayService extends Service {
             e.putInt("sy" + i, s.lp.y);
             e.putInt("sw" + i, s.width);
             e.putInt("sh" + i, s.height);
+            e.putInt("tx" + i, s.tp.x);
+            e.putInt("ty" + i, s.tp.y);
         }
-        e.putInt("tx", tp.x);
-        e.putInt("ty", tp.y);
         e.putInt("targetSize", targetSize);
         e.putInt("delay", delayIdx);
         e.putInt("count", countIdx);
@@ -814,7 +824,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN CAPTURE — 1/3 RES
+    // SCREEN CAPTURE
     // =====================================================
 
     @SuppressLint("NewApi")
@@ -911,15 +921,15 @@ public class OverlayService extends Service {
         for (Sensor s : sensors) {
             s.x = s.lp.x;
             s.y = s.lp.y;
-        }
-        if (tp != null) {
-            tapX = tp.x + tp.width / 2;
-            tapY = tp.y + tp.height / 2;
+            if (s.tp != null) {
+                s.tapX = s.tp.x + s.tp.width / 2;
+                s.tapY = s.tp.y + s.tp.height / 2;
+            }
         }
     }
 
     // =====================================================
-    // ⚡ ANALYZE — RISING EDGE, INSTANT COLOR, INSTANT TAP
+    // ANALYZE — per-sensor tap
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
@@ -939,8 +949,6 @@ public class OverlayService extends Service {
             for (Sensor s : sensors) {
                 s.base = average(buf, ps, rs, s, w, h, scaleX, scaleY);
                 s.lastHit = false;
-
-                // ⚡ DIRECT — agad-agad
                 updateSensorAppearance(s);
             }
             needBase = false;
@@ -953,7 +961,6 @@ public class OverlayService extends Service {
 
             final int[] base = s.base;
 
-            // ⚡ FIX: kung walang base, i-skip at i-re-baseline kung locked
             if (base == null) {
                 if (locked) needBase = true;
                 continue;
@@ -961,23 +968,20 @@ public class OverlayService extends Service {
 
             boolean hit = covered(buf, ps, rs, s, base, w, h, scaleX, scaleY);
 
-            // ⚡ RISING EDGE — 1 tap per bagong detect, INSTANT
             if (hit && !s.lastHit) {
 
                 s.lastHit = true;
                 s.lastHitTime = now;
 
-                // ⚡ DIRECT — RED agad
                 updateSensorAppearance(s);
 
-                // ⚡ INSTANT TAP
-                main.post(this::fireTap);
+                // ⚡ DEDICATED TAP for this sensor
+                main.post(() -> fireTap(s));
 
             } else if (!hit && s.lastHit) {
 
                 s.lastHit = false;
 
-                // ⚡ DIRECT — YELLOW agad
                 updateSensorAppearance(s);
             }
         }
@@ -1027,7 +1031,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // OBJECT DETECTION — EARLY EXIT
+    // OBJECT DETECTION
     // =====================================================
 
     private boolean covered(ByteBuffer buf, int ps, int rs, Sensor s,
@@ -1049,7 +1053,6 @@ public class OverlayService extends Service {
 
         if (x1 <= x0 || y1 <= y0) return false;
 
-        // ⚡ EARLY EXIT — first changed pixel = HIT AGAD
         for (int y = y0; y < y1; y++) {
             for (int x = x0; x < x1; x++) {
                 int i = y * rs + x * ps;
@@ -1070,12 +1073,12 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // TAP ACTION
+    // TAP ACTION — per-sensor
     // =====================================================
 
-    private void fireTap() {
+    private void fireTap(Sensor s) {
 
-        if (!locked) return;
+        if (!locked || s == null) return;
 
         final ClickService cs = ClickService.instance;
 
@@ -1084,8 +1087,8 @@ public class OverlayService extends Service {
             return;
         }
 
-        final int tx = tapX;
-        final int ty = tapY;
+        final int tx = s.tapX;
+        final int ty = s.tapY;
         final int n = COUNTS[countIdx];
 
         for (int i = 0; i < n; i++) {
@@ -1096,7 +1099,8 @@ public class OverlayService extends Service {
         }
 
         taps++;
-        updateStatus("TRIGGER #" + taps + "  |  ×" + n);
+        updateStatus("Sensor " + (sensors.indexOf(s) + 1)
+                + " TRIGGER #" + taps + "  |  ×" + n);
     }
 
     // =====================================================
@@ -1136,8 +1140,10 @@ public class OverlayService extends Service {
             catch (Throwable ignored) {}
         }
 
-        for (Sensor s : sensors) safeRemove(s.view);
-        safeRemove(target);
+        for (Sensor s : sensors) {
+            safeRemove(s.view);
+            safeRemove(s.tapTarget);
+        }
         safeRemove(panel);
 
         if (display != null) {
