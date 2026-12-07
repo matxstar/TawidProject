@@ -68,7 +68,6 @@ public class OverlayService extends Service {
         TextView handle;
         WindowManager.LayoutParams lp;
 
-        // ⚡ DEDICATED TAP per sensor
         TextView tapTarget;
         WindowManager.LayoutParams tp;
         volatile int tapX, tapY;
@@ -304,7 +303,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SENSOR CREATION — may dedicated TAP
+    // SENSOR CREATION
     // =====================================================
 
     private void addSensor() {
@@ -380,7 +379,7 @@ public class OverlayService extends Service {
 
         if (selectedSensor == null) selectedSensor = s;
 
-        // ⚡ FIX: reset only the NEW sensor
+        // ⚡ Bagong sensor: i-reset lang siya, hindi lahat
         if (locked) {
             s.base = null;
             s.lastHit = false;
@@ -539,7 +538,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // TAP SIZE — ina-adjust ang LAHAT ng TAP targets
+    // TAP SIZE
     // =====================================================
 
     private void changeTargetSize(int amount) {
@@ -933,7 +932,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // ⚡ ANALYZE — per-sensor tap, instant color, stuck-RED fix
+    // ⚡ ANALYZE — fix stuck RED
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
@@ -949,31 +948,50 @@ public class OverlayService extends Service {
         float scaleX = (float) w / screenW;
         float scaleY = (float) h / screenH;
 
-        // ⚡ Step 1: Re-baseline sensors without base (huwag mag-return)
+        // ⚡ Step 1: Re-baseline ALL sensors without base
+        //    (retry every frame kung average() returns null)
         if (needBase) {
+            boolean allDone = true;
+
             for (Sensor s : sensors) {
                 if (s.base == null) {
-                    s.base = average(buf, ps, rs, s, w, h, scaleX, scaleY);
-                    s.lastHit = false;
-                    updateSensorAppearance(s);
+                    int[] avg = average(buf, ps, rs, s, w, h, scaleX, scaleY);
+
+                    if (avg != null) {
+                        s.base = avg;
+                        s.lastHit = false;
+                        updateSensorAppearance(s);
+                    } else {
+                        // ⚡ Hindi pa ready (off-screen or no pixels)
+                        // I-retry sa susunod na frame
+                        allDone = false;
+                        // ⚡ I-reset ang lastHit para hindi mag-stuck sa RED
+                        if (s.lastHit) {
+                            s.lastHit = false;
+                        }
+                        updateSensorAppearance(s);  // GRAY (base == null)
+                    }
                 }
             }
-            needBase = false;
+
+            if (allDone) {
+                needBase = false;
+            }
             // ⚡ WALANG return — continue pa rin sa detection
         }
 
-        // ⚡ Step 2: Detection (lahat ng sensors)
+        // ⚡ Step 2: Detection
         long now = System.currentTimeMillis();
 
         for (Sensor s : sensors) {
 
             final int[] base = s.base;
 
-            // ⚡ Kung walang base, i-reset ang lastHit kung naka-set
+            // ⚡ Kung walang base, skip detection, pero reset lastHit
             if (base == null) {
                 if (s.lastHit) {
                     s.lastHit = false;
-                    updateSensorAppearance(s);  // YELLOW agad
+                    updateSensorAppearance(s);
                 }
                 continue;
             }
@@ -981,20 +999,14 @@ public class OverlayService extends Service {
             boolean hit = covered(buf, ps, rs, s, base, w, h, scaleX, scaleY);
 
             if (hit && !s.lastHit) {
-
                 s.lastHit = true;
                 s.lastHitTime = now;
-
-                updateSensorAppearance(s);  // RED agad
-
-                // ⚡ DEDICATED TAP for this sensor
+                updateSensorAppearance(s);  // RED
                 main.post(() -> fireTap(s));
 
             } else if (!hit && s.lastHit) {
-
                 s.lastHit = false;
-
-                updateSensorAppearance(s);  // YELLOW agad
+                updateSensorAppearance(s);  // YELLOW
             }
         }
     }
@@ -1017,6 +1029,7 @@ public class OverlayService extends Service {
         int x1 = Math.min(w - 1, sx + sw - inset);
         int y1 = Math.min(h - 1, sy + sh - inset);
 
+        // ⚡ Check kung valid region
         if (x1 <= x0 || y1 <= y0) return null;
 
         long red = 0, green = 0, blue = 0;
@@ -1065,7 +1078,6 @@ public class OverlayService extends Service {
 
         if (x1 <= x0 || y1 <= y0) return false;
 
-        // ⚡ EARLY EXIT — first changed pixel = HIT AGAD
         for (int y = y0; y < y1; y++) {
             for (int x = x0; x < x1; x++) {
                 int i = y * rs + x * ps;
