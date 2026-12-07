@@ -162,16 +162,18 @@ public class OverlayService extends Service {
         return null;
     }
 
+    // =====================================================
+    // START COMMAND — Android 14 safe
+    // =====================================================
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
 
-        if (projection != null || intent == null) {
-            return START_NOT_STICKY;
-        }
-
+        // ⚠️ ALWAYS call startForeground() FIRST.
+        // Android 14 throws ForegroundServiceDidNotStartInTimeException
+        // if the service returns without calling startForeground().
         try {
-            NotificationManager nm =
-                    getSystemService(NotificationManager.class);
+            NotificationManager nm = getSystemService(NotificationManager.class);
 
             nm.createNotificationChannel(
                     new NotificationChannel(
@@ -197,7 +199,24 @@ public class OverlayService extends Service {
             } else {
                 startForeground(1, notification);
             }
+        } catch (Throwable e) {
+            logCrash("startForeground", e);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
 
+        // --- NOW handle the intent ---
+
+        if (intent == null) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (projection != null) {
+            return START_NOT_STICKY;
+        }
+
+        try {
             int code = intent.getIntExtra("code", 0);
 
             Intent data;
@@ -205,6 +224,11 @@ public class OverlayService extends Service {
                 data = intent.getParcelableExtra("data", Intent.class);
             } else {
                 data = intent.getParcelableExtra("data");
+            }
+
+            if (data == null) {
+                stopSelf();
+                return START_NOT_STICKY;
             }
 
             MediaProjectionManager mpm =
@@ -333,8 +357,6 @@ public class OverlayService extends Service {
             addSensor();
         }
 
-        // TAP TARGET
-
         TextView tap = new TextView(this);
 
         tap.setText("TAP");
@@ -359,8 +381,6 @@ public class OverlayService extends Service {
         safeAddView(target, tp);
 
         makeDraggable(target, tp);
-
-        // CONTROL PANEL
 
         createPanel();
 
@@ -1183,7 +1203,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN CAPTURE — crash-safe
+    // SCREEN CAPTURE
     // =====================================================
 
     private void setupCapture() {
@@ -1215,7 +1235,6 @@ public class OverlayService extends Service {
             return;
         }
 
-        // Downscale capture to halve memory
         captureW = Math.max(1, screenW / 2);
         captureH = Math.max(1, screenH / 2);
 
@@ -1326,7 +1345,6 @@ public class OverlayService extends Service {
         int ps = plane.getPixelStride();
         int rs = plane.getRowStride();
 
-        // Scale factor: screen coords → capture coords
         float scaleX = (float) w / screenW;
         float scaleY = (float) h / screenH;
 
@@ -1347,7 +1365,6 @@ public class OverlayService extends Service {
 
         for (Sensor s : sensors) {
 
-            // Snapshot base so another thread can't null it mid-read
             final int[] base = s.base;
             if (base == null) continue;
 
