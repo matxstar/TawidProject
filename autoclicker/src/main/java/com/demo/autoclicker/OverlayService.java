@@ -50,11 +50,11 @@ public class OverlayService extends Service {
 
     private static final int[] COUNTS = {1, 2, 3, 5, 10};
 
-    // ⚡ 8ms between burst taps
-    private static final long TAP_GAP = 8;
+    // ⚡ 4ms between burst taps (250 taps/sec)
+    private static final long TAP_GAP = 4;
 
     // ⚡ SUPER SENSITIVE
-    private static final int COLOR_TOLERANCE = 10;
+    private static final int COLOR_TOLERANCE = 8;
 
     private static final int MAX_SENSORS = 8;
     private static final int MIN_SIZE = 24;
@@ -80,6 +80,7 @@ public class OverlayService extends Service {
         volatile int[] base;
         volatile boolean lastHit;
         volatile long lastFireMs;
+        volatile long lastHitTime;
     }
 
     private WindowManager wm;
@@ -632,7 +633,7 @@ public class OverlayService extends Service {
         panel.addView(row4);
 
         TextView footer = new TextView(this);
-        footer.setText("⚡ INSTANT TAP • Rising edge only");
+        footer.setText("⚡ HYPER MODE • 1/3 res • 250 taps/sec");
         footer.setTextColor(GRAY);
         footer.setTextSize(10);
         footer.setGravity(Gravity.CENTER);
@@ -767,6 +768,7 @@ public class OverlayService extends Service {
             s.base = null;
             s.lastHit = false;
             s.lastFireMs = 0;
+            s.lastHitTime = 0;
             updateSensorAppearance(s);
         }
         if (locked) tp.flags |= flag;
@@ -802,7 +804,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN CAPTURE — HALF RES
+    // SCREEN CAPTURE — 1/3 RES for max speed
     // =====================================================
 
     @SuppressLint("NewApi")
@@ -828,9 +830,9 @@ public class OverlayService extends Service {
         screenH = dm.heightPixels;
         if (screenW <= 0 || screenH <= 0) { stopSelf(); return; }
 
-        // ⚡ HALF RES for faster processing
-        captureW = Math.max(1, screenW / 2);
-        captureH = Math.max(1, screenH / 2);
+        // ⚡ 1/3 RES — 9x faster processing
+        captureW = Math.max(1, screenW / 3);
+        captureH = Math.max(1, screenH / 3);
 
         try {
             thread = new HandlerThread("capture");
@@ -851,9 +853,9 @@ public class OverlayService extends Service {
         catch (Throwable e) { logCrash("registerCallback", e); }
 
         try {
-            // ⚡ maxImages = 2 — fresh frames, walang lag
+            // ⚡ maxImages = 1 — pinakabago frame lang, walang lag
             reader = ImageReader.newInstance(
-                    captureW, captureH, PixelFormat.RGBA_8888, 2);
+                    captureW, captureH, PixelFormat.RGBA_8888, 1);
         } catch (Throwable e) {
             logCrash("ImageReader.newInstance", e);
             stopSelf();
@@ -909,7 +911,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // ⚡ ANALYZE — RISING EDGE ONLY, INSTANT TAP
+    // ⚡ ANALYZE — RISING EDGE, INSTANT TAP
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
@@ -936,6 +938,8 @@ public class OverlayService extends Service {
             return;
         }
 
+        long now = System.currentTimeMillis();
+
         for (Sensor s : sensors) {
 
             final int[] base = s.base;
@@ -943,11 +947,11 @@ public class OverlayService extends Service {
 
             boolean hit = covered(buf, ps, rs, s, base, w, h, scaleX, scaleY);
 
-            // ⚡ RISING EDGE — isang tap per bagong detect, INSTANT
-            // Walang cooldown — bawat bagong rising edge, tap agad
+            // ⚡ RISING EDGE — 1 tap per bagong detect, INSTANT
             if (hit && !s.lastHit) {
 
                 s.lastHit = true;
+                s.lastHitTime = now;
 
                 final Sensor sensor = s;
                 main.post(() -> updateSensorAppearance(sensor));
@@ -966,7 +970,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // BASE COLOR
+    // BASE COLOR — every pixel
     // =====================================================
 
     private int[] average(ByteBuffer buf, int ps, int rs, Sensor s,
@@ -988,7 +992,6 @@ public class OverlayService extends Service {
         long red = 0, green = 0, blue = 0;
         int n = 0;
 
-        // ⚡ Every pixel
         for (int y = y0; y < y1; y++) {
             for (int x = x0; x < x1; x++) {
                 int i = y * rs + x * ps;
