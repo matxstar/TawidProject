@@ -1,4 +1,3 @@
-
 package com.demo.autoclicker;
 
 import android.app.Notification;
@@ -42,16 +41,22 @@ public class OverlayService extends Service {
     private static final int[] COUNTS = {1, 2, 3, 5, 10};
     private static final long TAP_GAP = 400;
 
+    // Per-sensor cooldown so rapid flicker can't spam-fire taps
+    private static final long MIN_COOLDOWN_MS = 250;
+
     private static final int MAX_SENSORS = 8;
     private static final int MIN_SIZE = 24;
     private static final int MAX_SIZE = 300;
     private static final int DEFAULT_SIZE = 64;
+
+    private static final int COLOR_TOLERANCE = 60;
 
     private static final int YELLOW = 0xFFFFD43B;
     private static final int RED = 0xFFFF4545;
     private static final int CYAN = 0xFF35D9FF;
     private static final int PANEL = 0xEE171B26;
     private static final int GREEN = 0xFF28C76F;
+    private static final int GRAY = 0xFF8793A7;
 
     private static class Sensor {
         FrameLayout view;
@@ -62,8 +67,9 @@ public class OverlayService extends Service {
         volatile int x, y;
         int width, height;
 
-        int[] base;
-        boolean lastHit;
+        volatile int[] base;
+        volatile boolean lastHit;
+        volatile long lastFireMs;
     }
 
     private WindowManager wm;
@@ -75,6 +81,7 @@ public class OverlayService extends Service {
 
     private View target;
     private LinearLayout panel;
+    private LinearLayout header;
     private TextView stateTv;
     private TextView selectedTv;
 
@@ -98,12 +105,14 @@ public class OverlayService extends Service {
     private volatile boolean locked;
     private volatile boolean needBase;
 
-    private boolean seen;
-
     private int targetSize;
     private int delayIdx = 1;
     private int countIdx = 0;
     private int taps;
+
+    private int captureW, captureH;
+
+    private MediaProjection.Callback projectionCallback;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -339,10 +348,7 @@ public class OverlayService extends Service {
         border.setBackground(sensorBackground(YELLOW));
 
         FrameLayout.LayoutParams borderParams =
-                new FrameLayout.LayoutParams(
-                        -1,
-                        -1
-                );
+                new FrameLayout.LayoutParams(-1, -1);
 
         container.addView(border, borderParams);
 
@@ -369,12 +375,7 @@ public class OverlayService extends Service {
         s.border = border;
         s.handle = handle;
 
-        s.lp = params(
-                s.width,
-                s.height,
-                x,
-                y
-        );
+        s.lp = params(s.width, s.height, x, y);
 
         wm.addView(s.view, s.lp);
 
@@ -445,6 +446,8 @@ public class OverlayService extends Service {
             color = RED;
         } else if (s == selectedSensor && !locked) {
             color = CYAN;
+        } else if (s.base == null && locked) {
+            color = GRAY;
         } else {
             color = YELLOW;
         }
@@ -687,7 +690,7 @@ public class OverlayService extends Service {
 
         // HEADER
 
-        LinearLayout header = new LinearLayout(this);
+        header = new LinearLayout(this);
 
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -701,11 +704,7 @@ public class OverlayService extends Service {
 
         header.addView(
                 title,
-                new LinearLayout.LayoutParams(
-                        0,
-                        dp(38),
-                        1
-                )
+                new LinearLayout.LayoutParams(0, dp(38), 1)
         );
 
         TextView close = new TextView(this);
@@ -717,10 +716,7 @@ public class OverlayService extends Service {
 
         header.addView(
                 close,
-                new LinearLayout.LayoutParams(
-                        dp(38),
-                        dp(38)
-                )
+                new LinearLayout.LayoutParams(dp(38), dp(38))
         );
 
         close.setOnClickListener(v -> stopSelf());
@@ -820,9 +816,7 @@ public class OverlayService extends Service {
                 DELAYS[delayIdx] + "ms",
                 v -> {
                     delayIdx = (delayIdx + 1) % DELAYS.length;
-
                     delayBtn.setText(DELAYS[delayIdx] + "ms");
-
                     saveSetup();
                 }
         );
@@ -832,9 +826,7 @@ public class OverlayService extends Service {
                 "×" + COUNTS[countIdx],
                 v -> {
                     countIdx = (countIdx + 1) % COUNTS.length;
-
                     countBtn.setText("×" + COUNTS[countIdx]);
-
                     saveSetup();
                 }
         );
@@ -845,8 +837,8 @@ public class OverlayService extends Service {
 
         TextView footer = new TextView(this);
 
-        footer.setText("Drag sensor to move • Drag corner to resize");
-        footer.setTextColor(0xFF8793A7);
+        footer.setText("Drag header to move • Drag corner to resize");
+        footer.setTextColor(GRAY);
         footer.setTextSize(10);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(8), 0, dp(3));
@@ -860,9 +852,12 @@ public class OverlayService extends Service {
                 dp(50)
         );
 
+        bp.alpha = 1f;
+
         wm.addView(panel, bp);
 
-        makeDraggable(panel, bp);
+        // Drag ONLY the header — not the whole panel, so buttons stay clickable
+        makeDraggable(header, bp);
 
         updatePanel();
     }
@@ -875,10 +870,7 @@ public class OverlayService extends Service {
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         LinearLayout.LayoutParams rp =
-                new LinearLayout.LayoutParams(
-                        -1,
-                        dp(43)
-                );
+                new LinearLayout.LayoutParams(-1, dp(43));
 
         rp.topMargin = dp(3);
 
@@ -910,11 +902,7 @@ public class OverlayService extends Service {
         b.setBackground(roundBg(0xFF30394B, dp(8)));
 
         LinearLayout.LayoutParams lp =
-                new LinearLayout.LayoutParams(
-                        0,
-                        dp(38),
-                        1
-                );
+                new LinearLayout.LayoutParams(0, dp(38), 1);
 
         lp.setMargins(dp(2), 0, dp(2), 0);
 
@@ -927,7 +915,7 @@ public class OverlayService extends Service {
 
     private void updatePanel() {
 
-        if (stateTv == null) return;
+        if (panel == null || stateTv == null) return;
 
         stateTv.setText(
                 locked
@@ -935,11 +923,9 @@ public class OverlayService extends Service {
                         : "● EDIT MODE"
         );
 
-        stateTv.setTextColor(
-                locked ? GREEN : YELLOW
-        );
+        stateTv.setTextColor(locked ? GREEN : YELLOW);
 
-        if (selectedSensor != null) {
+        if (selectedSensor != null && selectedTv != null) {
 
             selectedTv.setText(
                     "Selected sensor  |  "
@@ -953,20 +939,30 @@ public class OverlayService extends Service {
                             + " dp"
             );
 
-            sensorSizeBtn.setText(
-                    dpToInt(selectedSensor.width)
-                            + " × "
-                            + dpToInt(selectedSensor.height)
-            );
+            if (sensorSizeBtn != null) {
+                sensorSizeBtn.setText(
+                        dpToInt(selectedSensor.width)
+                                + " × "
+                                + dpToInt(selectedSensor.height)
+                );
+            }
         }
 
-        targetSizeBtn.setText(
-                "TAP " + dpToInt(targetSize) + "dp"
-        );
+        if (targetSizeBtn != null) {
+            targetSizeBtn.setText("TAP " + dpToInt(targetSize) + "dp");
+        }
 
-        lockBtn.setText(locked ? "EDIT" : "LOCK");
-        delayBtn.setText(DELAYS[delayIdx] + "ms");
-        countBtn.setText("×" + COUNTS[countIdx]);
+        if (lockBtn != null) {
+            lockBtn.setText(locked ? "EDIT" : "LOCK");
+        }
+
+        if (delayBtn != null) {
+            delayBtn.setText(DELAYS[delayIdx] + "ms");
+        }
+
+        if (countBtn != null) {
+            countBtn.setText("×" + COUNTS[countIdx]);
+        }
     }
 
     private void updateStatus(String message) {
@@ -1023,10 +1019,6 @@ public class OverlayService extends Service {
                             p.y = startY + Math.round(dy);
 
                             wm.updateViewLayout(view, p);
-
-                            if (view == target) {
-                                readPositions();
-                            }
                         }
 
                         return true;
@@ -1066,12 +1058,12 @@ public class OverlayService extends Service {
 
             wm.updateViewLayout(s.view, s.lp);
 
-            updateSensorAppearance(s);
+            // Always reset baseline on toggle; needBase rebuilds when locking
+            s.base = null;
+            s.lastHit = false;
+            s.lastFireMs = 0;
 
-            if (locked) {
-                s.base = null;
-                s.lastHit = false;
-            }
+            updateSensorAppearance(s);
         }
 
         if (locked) {
@@ -1082,7 +1074,6 @@ public class OverlayService extends Service {
 
         wm.updateViewLayout(target, tp);
 
-        seen = false;
         needBase = locked;
 
         readPositions();
@@ -1136,28 +1127,26 @@ public class OverlayService extends Service {
 
         wm.getDefaultDisplay().getRealMetrics(dm);
 
-        int w = dm.widthPixels;
-        int h = dm.heightPixels;
+        captureW = dm.widthPixels;
+        captureH = dm.heightPixels;
 
         thread = new HandlerThread("capture");
-
         thread.start();
 
         Handler bg = new Handler(thread.getLooper());
 
-        projection.registerCallback(
-                new MediaProjection.Callback() {
-                    @Override
-                    public void onStop() {
-                        main.post(OverlayService.this::stopSelf);
-                    }
-                },
-                main
-        );
+        projectionCallback = new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                main.post(OverlayService.this::stopSelf);
+            }
+        };
+
+        projection.registerCallback(projectionCallback, main);
 
         reader = ImageReader.newInstance(
-                w,
-                h,
+                captureW,
+                captureH,
                 PixelFormat.RGBA_8888,
                 2
         );
@@ -1165,14 +1154,20 @@ public class OverlayService extends Service {
         reader.setOnImageAvailableListener(
                 r -> {
 
-                    Image img = r.acquireLatestImage();
-
-                    if (img == null) return;
+                    Image img = null;
 
                     try {
-                        analyze(img, w, h);
+                        img = r.acquireLatestImage();
+                        if (img != null) {
+                            analyze(img, captureW, captureH);
+                        }
+                    } catch (Exception ignored) {
                     } finally {
-                        img.close();
+                        if (img != null) {
+                            try {
+                                img.close();
+                            } catch (Exception ignored) {}
+                        }
                     }
                 },
                 bg
@@ -1180,8 +1175,8 @@ public class OverlayService extends Service {
 
         display = projection.createVirtualDisplay(
                 "sensor",
-                w,
-                h,
+                captureW,
+                captureH,
                 dm.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.getSurface(),
@@ -1191,110 +1186,84 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN DETECTION
+    // POSITION READING
     // =====================================================
 
+    /**
+     * Uses lp.x / lp.y directly — same coordinate space as the VirtualDisplay
+     * because we use FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS on overlays.
+     */
     private void readPositions() {
 
-        int[] location = new int[2];
-
         for (Sensor s : sensors) {
-
-            s.view.getLocationOnScreen(location);
-
-            s.x = location[0];
-            s.y = location[1];
+            s.x = s.lp.x;
+            s.y = s.lp.y;
         }
 
-        if (target != null) {
-
-            target.getLocationOnScreen(location);
-
-            tapX = location[0] + targetSize / 2;
-            tapY = location[1] + targetSize / 2;
+        if (tp != null) {
+            tapX = tp.x + tp.width / 2;
+            tapY = tp.y + tp.height / 2;
         }
     }
+
+    // =====================================================
+    // SCREEN DETECTION  — per-sensor rising edge
+    // =====================================================
 
     private void analyze(Image img, int w, int h) {
 
         if (!locked) return;
 
         Image.Plane plane = img.getPlanes()[0];
-
         ByteBuffer buf = plane.getBuffer();
 
         int ps = plane.getPixelStride();
         int rs = plane.getRowStride();
 
         if (needBase) {
-
             for (Sensor s : sensors) {
-
-                s.base = average(
-                        buf,
-                        ps,
-                        rs,
-                        s,
-                        w,
-                        h
-                );
-
+                s.base = average(buf, ps, rs, s, w, h);
                 s.lastHit = false;
 
                 final Sensor sensor = s;
-
                 main.post(() -> updateSensorAppearance(sensor));
             }
 
             needBase = false;
-            seen = false;
-
             return;
         }
 
-        boolean anyHit = false;
+        long now = System.currentTimeMillis();
 
         for (Sensor s : sensors) {
 
             if (s.base == null) continue;
 
-            boolean hit = covered(
-                    buf,
-                    ps,
-                    rs,
-                    s,
-                    w,
-                    h
-            );
+            boolean hit = covered(buf, ps, rs, s, w, h);
 
-            if (hit) {
-                anyHit = true;
-            }
+            // New detection transition
+            if (hit && !s.lastHit) {
 
-            if (hit != s.lastHit) {
-
-                s.lastHit = hit;
+                s.lastHit = true;
 
                 final Sensor sensor = s;
+                main.post(() -> updateSensorAppearance(sensor));
 
+                // Per-sensor cooldown so flicker can't spam-fire taps
+                if (now - s.lastFireMs > MIN_COOLDOWN_MS) {
+                    s.lastFireMs = now;
+
+                    // Trigger on every new detection
+                    main.postDelayed(this::fireTap, DELAYS[delayIdx]);
+                }
+
+            } else if (!hit && s.lastHit) {
+
+                s.lastHit = false;
+
+                final Sensor sensor = s;
                 main.post(() -> updateSensorAppearance(sensor));
             }
-        }
-
-        if (anyHit) {
-
-            seen = true;
-
-        } else if (seen) {
-
-            seen = false;
-
-            long delay = DELAYS[delayIdx];
-
-            main.postDelayed(
-                    this::fireTap,
-                    delay
-            );
         }
     }
 
@@ -1311,30 +1280,17 @@ public class OverlayService extends Service {
             int h
     ) {
 
-        int inset = Math.min(
-                s.width,
-                s.height
-        ) / 5;
+        int inset = Math.min(s.width, s.height) / 5;
 
         int x0 = Math.max(0, s.x + inset);
         int y0 = Math.max(0, s.y + inset);
 
-        int x1 = Math.min(
-                w - 1,
-                s.x + s.width - inset
-        );
-
-        int y1 = Math.min(
-                h - 1,
-                s.y + s.height - inset
-        );
+        int x1 = Math.min(w - 1, s.x + s.width - inset);
+        int y1 = Math.min(h - 1, s.y + s.height - inset);
 
         if (x1 <= x0 || y1 <= y0) return null;
 
-        long red = 0;
-        long green = 0;
-        long blue = 0;
-
+        long red = 0, green = 0, blue = 0;
         int n = 0;
 
         for (int y = y0; y < y1; y += 3) {
@@ -1342,6 +1298,8 @@ public class OverlayService extends Service {
             for (int x = x0; x < x1; x += 3) {
 
                 int i = y * rs + x * ps;
+
+                if (i + 2 >= buf.limit()) continue;
 
                 red += buf.get(i) & 255;
                 green += buf.get(i + 1) & 255;
@@ -1375,23 +1333,13 @@ public class OverlayService extends Service {
 
         if (s.base == null) return false;
 
-        int inset = Math.min(
-                s.width,
-                s.height
-        ) / 5;
+        int inset = Math.min(s.width, s.height) / 5;
 
         int x0 = Math.max(0, s.x + inset);
         int y0 = Math.max(0, s.y + inset);
 
-        int x1 = Math.min(
-                w - 1,
-                s.x + s.width - inset
-        );
-
-        int y1 = Math.min(
-                h - 1,
-                s.y + s.height - inset
-        );
+        int x1 = Math.min(w - 1, s.x + s.width - inset);
+        int y1 = Math.min(h - 1, s.y + s.height - inset);
 
         if (x1 <= x0 || y1 <= y0) return false;
 
@@ -1404,12 +1352,14 @@ public class OverlayService extends Service {
 
                 int i = y * rs + x * ps;
 
+                if (i + 2 >= buf.limit()) continue;
+
                 int d =
                         Math.abs((buf.get(i) & 255) - s.base[0])
                         + Math.abs((buf.get(i + 1) & 255) - s.base[1])
                         + Math.abs((buf.get(i + 2) & 255) - s.base[2]);
 
-                if (d > 60) {
+                if (d > COLOR_TOLERANCE) {
                     diff++;
                 }
 
@@ -1431,27 +1381,26 @@ public class OverlayService extends Service {
         final ClickService cs = ClickService.instance;
 
         if (cs == null) {
-
             updateStatus("Enable Accessibility Service");
-
             return;
         }
 
+        // Snapshot coordinates so later drags don't move queued taps
+        final int tx = tapX;
+        final int ty = tapY;
         final int n = COUNTS[countIdx];
 
         for (int i = 0; i < n; i++) {
 
             main.postDelayed(
-                    () -> cs.tap(tapX, tapY),
+                    () -> cs.tap(tx, ty),
                     i * TAP_GAP
             );
         }
 
         taps++;
 
-        updateStatus(
-                "TRIGGER #" + taps + "  |  ×" + n
-        );
+        updateStatus("TRIGGER #" + taps + "  |  ×" + n);
     }
 
     // =====================================================
@@ -1473,14 +1422,12 @@ public class OverlayService extends Service {
     }
 
     private int dp(int value) {
-
         return Math.round(
                 value * getResources().getDisplayMetrics().density
         );
     }
 
     private int dpToInt(int pixels) {
-
         return Math.round(
                 pixels / getResources().getDisplayMetrics().density
         );
@@ -1497,43 +1444,43 @@ public class OverlayService extends Service {
 
         main.removeCallbacksAndMessages(null);
 
+        if (projection != null && projectionCallback != null) {
+            try {
+                projection.unregisterCallback(projectionCallback);
+            } catch (Exception ignored) {}
+        }
+
         if (wm != null) {
 
             for (Sensor s : sensors) {
-
                 try {
                     wm.removeView(s.view);
-                } catch (Exception ignored) {
-                }
+                } catch (Exception ignored) {}
             }
 
             if (target != null) {
-
                 try {
                     wm.removeView(target);
-                } catch (Exception ignored) {
-                }
+                } catch (Exception ignored) {}
             }
 
             if (panel != null) {
-
                 try {
                     wm.removeView(panel);
-                } catch (Exception ignored) {
-                }
+                } catch (Exception ignored) {}
             }
         }
 
         if (display != null) {
-            display.release();
+            try { display.release(); } catch (Exception ignored) {}
         }
 
         if (reader != null) {
-            reader.close();
+            try { reader.close(); } catch (Exception ignored) {}
         }
 
         if (projection != null) {
-            projection.stop();
+            try { projection.stop(); } catch (Exception ignored) {}
         }
 
         if (thread != null) {
