@@ -368,7 +368,6 @@ public class OverlayService extends Service {
 
         s.tapTarget = tap;
 
-        // default position: right side ng screen, offset per sensor
         int idx = sensors.size() - 1;
         s.tp = params(targetSize, targetSize,
                 dp(20),
@@ -381,7 +380,12 @@ public class OverlayService extends Service {
 
         if (selectedSensor == null) selectedSensor = s;
 
-        if (locked) needBase = true;
+        // ⚡ FIX: reset only the NEW sensor
+        if (locked) {
+            s.base = null;
+            s.lastHit = false;
+            needBase = true;
+        }
 
         updateSensorAppearance(s);
         main.postDelayed(this::readPositions, 100);
@@ -407,7 +411,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SENSOR APPEARANCE
+    // SENSOR APPEARANCE — direct, 0ms
     // =====================================================
 
     private void selectSensor(Sensor selected) {
@@ -929,7 +933,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // ANALYZE — per-sensor tap
+    // ⚡ ANALYZE — per-sensor tap, instant color, stuck-RED fix
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
@@ -945,24 +949,32 @@ public class OverlayService extends Service {
         float scaleX = (float) w / screenW;
         float scaleY = (float) h / screenH;
 
+        // ⚡ Step 1: Re-baseline sensors without base (huwag mag-return)
         if (needBase) {
             for (Sensor s : sensors) {
-                s.base = average(buf, ps, rs, s, w, h, scaleX, scaleY);
-                s.lastHit = false;
-                updateSensorAppearance(s);
+                if (s.base == null) {
+                    s.base = average(buf, ps, rs, s, w, h, scaleX, scaleY);
+                    s.lastHit = false;
+                    updateSensorAppearance(s);
+                }
             }
             needBase = false;
-            return;
+            // ⚡ WALANG return — continue pa rin sa detection
         }
 
+        // ⚡ Step 2: Detection (lahat ng sensors)
         long now = System.currentTimeMillis();
 
         for (Sensor s : sensors) {
 
             final int[] base = s.base;
 
+            // ⚡ Kung walang base, i-reset ang lastHit kung naka-set
             if (base == null) {
-                if (locked) needBase = true;
+                if (s.lastHit) {
+                    s.lastHit = false;
+                    updateSensorAppearance(s);  // YELLOW agad
+                }
                 continue;
             }
 
@@ -973,7 +985,7 @@ public class OverlayService extends Service {
                 s.lastHit = true;
                 s.lastHitTime = now;
 
-                updateSensorAppearance(s);
+                updateSensorAppearance(s);  // RED agad
 
                 // ⚡ DEDICATED TAP for this sensor
                 main.post(() -> fireTap(s));
@@ -982,7 +994,7 @@ public class OverlayService extends Service {
 
                 s.lastHit = false;
 
-                updateSensorAppearance(s);
+                updateSensorAppearance(s);  // YELLOW agad
             }
         }
     }
@@ -1031,7 +1043,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // OBJECT DETECTION
+    // OBJECT DETECTION — EARLY EXIT
     // =====================================================
 
     private boolean covered(ByteBuffer buf, int ps, int rs, Sensor s,
@@ -1053,6 +1065,7 @@ public class OverlayService extends Service {
 
         if (x1 <= x0 || y1 <= y0) return false;
 
+        // ⚡ EARLY EXIT — first changed pixel = HIT AGAD
         for (int y = y0; y < y1; y++) {
             for (int x = x0; x < x1; x++) {
                 int i = y * rs + x * ps;
