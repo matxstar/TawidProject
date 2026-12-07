@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -34,12 +35,16 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Floating SENSOR boxes (add as many as you like with +) + one TAP circle + a control bar.
- * The sensors watch the pixels under them (screen capture). When a car has passed through
- * any sensor and ALL sensors are clear again, the TAP point is tapped after the chosen delay.
+ * When a car has passed through any sensor and ALL sensors are clear again, the TAP point
+ * is tapped (1, 2, 3, 5 or 10 times) after the chosen delay.
+ * The last setup (sensor/TAP positions, delay, click count) is saved and restored.
  */
 public class OverlayService extends Service {
     private static final long[] DELAYS = {0, 50, 100, 250};
+    private static final int[] COUNTS = {1, 2, 3, 5, 10};
+    private static final long TAP_GAP = 400; // ms between clicks of one trigger
     private static final int MAX_SENSORS = 8;
+    private static final String PREFS = "setup";
 
     /** One yellow box. */
     private static class Sensor {
@@ -55,7 +60,7 @@ public class OverlayService extends Service {
     private View target;
     private LinearLayout bar;
     private TextView stateTv;
-    private Button lockBtn, delayBtn;
+    private Button lockBtn, delayBtn, countBtn;
     private WindowManager.LayoutParams tp, bp;
 
     private MediaProjection projection;
@@ -69,6 +74,7 @@ public class OverlayService extends Service {
     private volatile boolean locked, needBase;
     private boolean seen;
     private int delayIdx = 1;
+    private int countIdx = 0;
     private int taps;
 
     @Override
@@ -120,7 +126,22 @@ public class OverlayService extends Service {
         sensorPx = dp(64);
         targetPx = dp(64);
 
-        addSensor();
+        // ---- load the previous setup (if any) ----
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        delayIdx = Math.min(prefs.getInt("delay", 1), DELAYS.length - 1);
+        countIdx = Math.min(prefs.getInt("count", 0), COUNTS.length - 1);
+        int saved = prefs.getInt("n", 0);
+        if (saved > 0) {
+            for (int i = 0; i < saved; i++) {
+                addSensor();
+                Sensor s = sensors.get(sensors.size() - 1);
+                s.lp.x = prefs.getInt("sx" + i, s.lp.x);
+                s.lp.y = prefs.getInt("sy" + i, s.lp.y);
+                wm.updateViewLayout(s.view, s.lp);
+            }
+        } else {
+            addSensor();
+        }
 
         TextView t = new TextView(this);
         t.setText("TAP");
@@ -133,6 +154,8 @@ public class OverlayService extends Service {
         t.setBackground(circle);
         target = t;
         tp = params(targetPx, targetPx, dm.widthPixels - targetPx - dp(24), dm.heightPixels - targetPx - dp(140));
+        tp.x = prefs.getInt("tx", tp.x);
+        tp.y = prefs.getInt("ty", tp.y);
         wm.addView(target, tp);
         makeDraggable(target, tp);
 
@@ -152,11 +175,18 @@ public class OverlayService extends Service {
         delayBtn = smallButton(DELAYS[delayIdx] + "ms", v -> {
             delayIdx = (delayIdx + 1) % DELAYS.length;
             delayBtn.setText(DELAYS[delayIdx] + "ms");
+            saveSetup();
+        });
+        countBtn = smallButton("×" + COUNTS[countIdx], v -> {
+            countIdx = (countIdx + 1) % COUNTS.length;
+            countBtn.setText("×" + COUNTS[countIdx]);
+            saveSetup();
         });
         bar.addView(lockBtn);
-        bar.addView(smallButton("＋", v -> { if (!locked) addSensor(); }));
-        bar.addView(smallButton("－", v -> { if (!locked) removeSensor(); }));
+        bar.addView(smallButton("＋", v -> { if (!locked) { addSensor(); saveSetup(); } }));
+        bar.addView(smallButton("－", v -> { if (!locked) { removeSensor(); saveSetup(); } }));
         bar.addView(delayBtn);
+        bar.addView(countBtn);
         bar.addView(smallButton("✕", v -> stopSelf()));
         bp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, dp(12), dp(60));
         wm.addView(bar, bp);
@@ -236,6 +266,7 @@ public class OverlayService extends Service {
                         return true;
                     case MotionEvent.ACTION_UP:
                         readPositions();
+                        if (moved) saveSetup();
                         return moved;
                 }
                 return false;
@@ -268,7 +299,24 @@ public class OverlayService extends Service {
         seen = false;
         needBase = locked;
         lockBtn.setText(locked ? "EDIT" : "LOCK");
+        saveSetup();
         showState();
+    }
+
+    /** Remembers sensor/TAP positions, delay and click count for next time. */
+    private void saveSetup() {
+        if (tp == null) return;
+        SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+        e.putInt("n", sensors.size());
+        for (int i = 0; i < sensors.size(); i++) {
+            e.putInt("sx" + i, sensors.get(i).lp.x);
+            e.putInt("sy" + i, sensors.get(i).lp.y);
+        }
+        e.putInt("tx", tp.x);
+        e.putInt("ty", tp.y);
+        e.putInt("delay", delayIdx);
+        e.putInt("count", countIdx);
+        e.apply();
     }
 
     // ---------- screen capture + detection ----------
@@ -356,16 +404,21 @@ public class OverlayService extends Service {
         return diff > n / 4; // something covers a quarter of the box
     }
 
+    /** One trigger = COUNTS[countIdx] taps, TAP_GAP ms apart. */
     private void fireTap() {
-        ClickService cs = ClickService.instance;
+        final ClickService cs = ClickService.instance;
         if (cs == null) { stateTv.setText("I-on ang Accessibility"); return; }
-        cs.tap(tapX, tapY);
+        final int n = COUNTS[countIdx];
+        for (int i = 0; i < n; i++) {
+            main.postDelayed(() -> cs.tap(tapX, tapY), i * TAP_GAP);
+        }
         taps++;
-        stateTv.setText("TAP #" + taps + " · " + sensors.size() + " sensor");
+        stateTv.setText("TRIGGER #" + taps + " · ×" + n);
     }
 
     @Override
     public void onDestroy() {
+        saveSetup();
         main.removeCallbacksAndMessages(null);
         for (Sensor s : sensors) {
             try { wm.removeView(s.view); } catch (Exception ignored) { }
