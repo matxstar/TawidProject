@@ -374,6 +374,12 @@ public class OverlayService extends Service {
         makeSensorResizable(s);
 
         if (selectedSensor == null) selectedSensor = s;
+
+        // ⚡ FIX: kung naka-lock, i-re-baseline ang bagong sensor
+        if (locked) {
+            needBase = true;
+        }
+
         updateSensorAppearance(s);
         main.postDelayed(this::readPositions, 100);
         updatePanel();
@@ -418,7 +424,6 @@ public class OverlayService extends Service {
             color = YELLOW;
         }
 
-        // ⚡ DIRECT — walang post, agad-agad ang update
         try {
             s.border.setBackground(sensorBackground(color));
             s.handle.setVisibility(locked ? View.GONE : View.VISIBLE);
@@ -947,7 +952,12 @@ public class OverlayService extends Service {
         for (Sensor s : sensors) {
 
             final int[] base = s.base;
-            if (base == null) continue;
+
+            // ⚡ FIX: kung walang base, i-skip at i-re-baseline kung locked
+            if (base == null) {
+                if (locked) needBase = true;
+                continue;
+            }
 
             boolean hit = covered(buf, ps, rs, s, base, w, h, scaleX, scaleY);
 
@@ -957,7 +967,7 @@ public class OverlayService extends Service {
                 s.lastHit = true;
                 s.lastHitTime = now;
 
-                // ⚡ DIRECT — RED agad, walang post
+                // ⚡ DIRECT — RED agad
                 updateSensorAppearance(s);
 
                 // ⚡ INSTANT TAP
@@ -967,7 +977,7 @@ public class OverlayService extends Service {
 
                 s.lastHit = false;
 
-                // ⚡ DIRECT — YELLOW agad, walang post
+                // ⚡ DIRECT — YELLOW agad
                 updateSensorAppearance(s);
             }
         }
