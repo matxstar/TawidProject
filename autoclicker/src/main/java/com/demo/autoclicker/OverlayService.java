@@ -34,7 +34,7 @@ import java.nio.ByteBuffer;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * Floating SENSOR boxes (add as many as you like with +) + one TAP circle + a control bar.
+ * Floating SENSOR boxes (add as many as you like with +) + one TAP circle + a two-row control bar.
  * When a car has passed through any sensor and ALL sensors are clear again, the TAP point
  * is tapped (1, 2, 3, 5 or 10 times) after the chosen delay.
  * The last setup (sensor/TAP positions, delay, click count) is saved and restored.
@@ -159,18 +159,19 @@ public class OverlayService extends Service {
         wm.addView(target, tp);
         makeDraggable(target, tp);
 
+        // ---- control bar: two rows so it always fits the screen ----
         bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setOrientation(LinearLayout.VERTICAL);
         bar.setPadding(dp(8), dp(4), dp(8), dp(4));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xDD17181C);
         bg.setCornerRadius(dp(12));
         bar.setBackground(bg);
+
         stateTv = new TextView(this);
         stateTv.setTextColor(Color.WHITE);
         stateTv.setPadding(0, 0, dp(6), 0);
-        bar.addView(stateTv);
+
         lockBtn = smallButton("LOCK", v -> toggleLock());
         delayBtn = smallButton(DELAYS[delayIdx] + "ms", v -> {
             delayIdx = (delayIdx + 1) % DELAYS.length;
@@ -182,12 +183,25 @@ public class OverlayService extends Service {
             countBtn.setText("×" + COUNTS[countIdx]);
             saveSetup();
         });
-        bar.addView(lockBtn);
-        bar.addView(smallButton("＋", v -> { if (!locked) { addSensor(); saveSetup(); } }));
-        bar.addView(smallButton("－", v -> { if (!locked) { removeSensor(); saveSetup(); } }));
-        bar.addView(delayBtn);
-        bar.addView(countBtn);
-        bar.addView(smallButton("✕", v -> stopSelf()));
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setGravity(Gravity.CENTER_VERTICAL);
+        row1.addView(stateTv);
+        row1.addView(lockBtn);
+        row1.addView(smallButton("＋", v -> { if (!locked) { addSensor(); saveSetup(); } }));
+        row1.addView(smallButton("－", v -> { if (!locked) { removeSensor(); saveSetup(); } }));
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setGravity(Gravity.CENTER_VERTICAL);
+        row2.addView(delayBtn);
+        row2.addView(countBtn);
+        row2.addView(smallButton("✕", v -> stopSelf()));
+
+        bar.addView(row1);
+        bar.addView(row2);
+
         bp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, dp(12), dp(60));
         wm.addView(bar, bp);
         makeDraggable(bar, bp);
