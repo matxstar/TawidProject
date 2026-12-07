@@ -44,18 +44,25 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class OverlayService extends Service {
 
     private static final String PREFS = "setup";
-    private static final long[] DELAYS = {0, 50, 100, 250};
-    private static final int[] COUNTS = {1, 2, 3, 5, 10};
-    private static final long TAP_GAP = 400;
 
-    private static final long MIN_COOLDOWN_MS = 250;
+    // ⚡ INSTANT — no delay bago mag-tap
+    private static final long[] DELAYS = {0, 5, 10, 25};
+
+    private static final int[] COUNTS = {1, 2, 3, 5, 10};
+
+    // ⚡ FAST — 30ms between burst taps (kung COUNTS > 1)
+    private static final long TAP_GAP = 30;
+
+    // ⚡ SPLIT-SECOND — 0ms cooldown = bawat rising edge, trigger agad
+    private static final long MIN_COOLDOWN_MS = 0;
+
+    // ⚡ SUPER SENSITIVE — mas mababa = mas sensitive
+    private static final int COLOR_TOLERANCE = 25;
 
     private static final int MAX_SENSORS = 8;
     private static final int MIN_SIZE = 24;
     private static final int MAX_SIZE = 300;
     private static final int DEFAULT_SIZE = 64;
-
-    private static final int COLOR_TOLERANCE = 60;
 
     private static final int YELLOW = 0xFFFFD43B;
     private static final int RED = 0xFFFF4545;
@@ -115,7 +122,7 @@ public class OverlayService extends Service {
     private volatile boolean minimized;
 
     private int targetSize;
-    private int delayIdx = 1;
+    private int delayIdx = 0;
     private int countIdx = 0;
     private int taps;
 
@@ -135,16 +142,12 @@ public class OverlayService extends Service {
     }
 
     private void installCrashLogger() {
-
         final Thread.UncaughtExceptionHandler prev =
                 Thread.getDefaultUncaughtExceptionHandler();
-
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
-
             try {
                 StringWriter sw = new StringWriter();
                 e.printStackTrace(new PrintWriter(sw));
-
                 File dir = getExternalFilesDir(null);
                 if (dir != null) {
                     File f = new File(dir, "crash.txt");
@@ -155,109 +158,14 @@ public class OverlayService extends Service {
                     fw.close();
                 }
             } catch (Throwable ignored) {}
-
             if (prev != null) prev.uncaughtException(t, e);
         });
-    }
-
-    @Override
-    public IBinder onBind(Intent intent) {
-        return null;
-    }
-
-    // =====================================================
-    // START COMMAND — Android 14 safe
-    // =====================================================
-
-    @SuppressLint("NewApi")
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-
-        try {
-            NotificationManager nm = getSystemService(NotificationManager.class);
-
-            nm.createNotificationChannel(
-                    new NotificationChannel(
-                            "sensor",
-                            "Auto Clicker Sensor",
-                            NotificationManager.IMPORTANCE_LOW
-                    )
-            );
-
-            Notification notification =
-                    new Notification.Builder(this, "sensor")
-                            .setContentTitle("Auto Clicker Sensor")
-                            .setContentText("Sensor monitoring is active")
-                            .setSmallIcon(android.R.drawable.ic_menu_compass)
-                            .build();
-
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(
-                        1,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                );
-            } else {
-                startForeground(1, notification);
-            }
-        } catch (Throwable e) {
-            logCrash("startForeground", e);
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-
-        if (intent == null) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-
-        if (projection != null) {
-            return START_NOT_STICKY;
-        }
-
-        try {
-            int code = intent.getIntExtra("code", 0);
-
-            Intent data;
-            if (Build.VERSION.SDK_INT >= 33) {
-                data = intent.getParcelableExtra("data", Intent.class);
-            } else {
-                data = intent.getParcelableExtra("data");
-            }
-
-            if (data == null) {
-                stopSelf();
-                return START_NOT_STICKY;
-            }
-
-            MediaProjectionManager mpm =
-                    getSystemService(MediaProjectionManager.class);
-
-            projection = mpm.getMediaProjection(code, data);
-
-            if (projection == null) {
-                stopSelf();
-                return START_NOT_STICKY;
-            }
-
-            wm = getSystemService(WindowManager.class);
-
-            setupOverlay();
-            setupCapture();
-
-        } catch (Throwable e) {
-            logCrash("onStartCommand", e);
-            stopSelf();
-        }
-
-        return START_NOT_STICKY;
     }
 
     private void logCrash(String where, Throwable e) {
         try {
             StringWriter sw = new StringWriter();
             e.printStackTrace(new PrintWriter(sw));
-
             File dir = getExternalFilesDir(null);
             if (dir != null) {
                 File f = new File(dir, "crash.txt");
@@ -270,94 +178,113 @@ public class OverlayService extends Service {
         } catch (Throwable ignored) {}
     }
 
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    // =====================================================
+    // START COMMAND
+    // =====================================================
+
+    @SuppressLint("NewApi")
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(new NotificationChannel(
+                    "sensor", "Auto Clicker Sensor", NotificationManager.IMPORTANCE_LOW));
+            Notification notification =
+                    new Notification.Builder(this, "sensor")
+                            .setContentTitle("Auto Clicker Sensor")
+                            .setContentText("Sensor monitoring is active")
+                            .setSmallIcon(android.R.drawable.ic_menu_compass)
+                            .build();
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            } else {
+                startForeground(1, notification);
+            }
+        } catch (Throwable e) {
+            logCrash("startForeground", e);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (intent == null) { stopSelf(); return START_NOT_STICKY; }
+        if (projection != null) return START_NOT_STICKY;
+
+        try {
+            int code = intent.getIntExtra("code", 0);
+            Intent data;
+            if (Build.VERSION.SDK_INT >= 33) {
+                data = intent.getParcelableExtra("data", Intent.class);
+            } else {
+                data = intent.getParcelableExtra("data");
+            }
+            if (data == null) { stopSelf(); return START_NOT_STICKY; }
+
+            MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
+            projection = mpm.getMediaProjection(code, data);
+            if (projection == null) { stopSelf(); return START_NOT_STICKY; }
+
+            wm = getSystemService(WindowManager.class);
+            setupOverlay();
+            setupCapture();
+        } catch (Throwable e) {
+            logCrash("onStartCommand", e);
+            stopSelf();
+        }
+        return START_NOT_STICKY;
+    }
+
     // =====================================================
     // OVERLAY SETUP
     // =====================================================
 
-    private WindowManager.LayoutParams params(
-            int width,
-            int height,
-            int x,
-            int y
-    ) {
-
+    private WindowManager.LayoutParams params(int width, int height, int x, int y) {
         WindowManager.LayoutParams p =
                 new WindowManager.LayoutParams(
-                        width,
-                        height,
+                        width, height,
                         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                         PixelFormat.TRANSLUCENT
                 );
-
         p.gravity = Gravity.TOP | Gravity.START;
         p.x = x;
         p.y = y;
         p.alpha = 0.75f;
-
         return p;
     }
 
     private void setupOverlay() {
 
         DisplayMetrics dm = getResources().getDisplayMetrics();
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
 
-        SharedPreferences prefs =
-                getSharedPreferences(PREFS, MODE_PRIVATE);
+        delayIdx = Math.min(prefs.getInt("delay", 0), DELAYS.length - 1);
+        countIdx = Math.min(prefs.getInt("count", 0), COUNTS.length - 1);
+        targetSize = prefs.getInt("targetSize", dp(DEFAULT_SIZE));
 
-        delayIdx = Math.min(
-                prefs.getInt("delay", 1),
-                DELAYS.length - 1
-        );
-
-        countIdx = Math.min(
-                prefs.getInt("count", 0),
-                COUNTS.length - 1
-        );
-
-        targetSize = prefs.getInt(
-                "targetSize",
-                dp(DEFAULT_SIZE)
-        );
-
-        int saved = prefs.getInt("n", 0);
-        saved = Math.min(saved, MAX_SENSORS);
+        int saved = Math.min(prefs.getInt("n", 0), MAX_SENSORS);
 
         if (saved > 0) {
-
             for (int i = 0; i < saved; i++) {
-
-                int width = prefs.getInt(
-                        "sw" + i,
-                        dp(DEFAULT_SIZE)
-                );
-
-                int height = prefs.getInt(
-                        "sh" + i,
-                        dp(DEFAULT_SIZE)
-                );
-
-                int x = prefs.getInt(
-                        "sx" + i,
-                        dm.widthPixels / 2
-                );
-
-                int y = prefs.getInt(
-                        "sy" + i,
-                        dm.heightPixels / 4
-                );
-
+                int width = prefs.getInt("sw" + i, dp(DEFAULT_SIZE));
+                int height = prefs.getInt("sh" + i, dp(DEFAULT_SIZE));
+                int x = prefs.getInt("sx" + i, dm.widthPixels / 2);
+                int y = prefs.getInt("sy" + i, dm.heightPixels / 4);
                 addSensor(width, height, x, y);
             }
-
         } else {
             addSensor();
         }
 
         TextView tap = new TextView(this);
-
         tap.setText("TAP");
         tap.setTextColor(Color.WHITE);
         tap.setTextSize(13);
@@ -367,18 +294,13 @@ public class OverlayService extends Service {
 
         target = tap;
 
-        tp = params(
-                targetSize,
-                targetSize,
+        tp = params(targetSize, targetSize,
                 dm.widthPixels - targetSize - dp(20),
-                dm.heightPixels - targetSize - dp(140)
-        );
-
+                dm.heightPixels - targetSize - dp(140));
         tp.x = prefs.getInt("tx", tp.x);
         tp.y = prefs.getInt("ty", tp.y);
 
         safeAddView(target, tp);
-
         makeDraggable(target, tp);
 
         createPanel();
@@ -387,9 +309,8 @@ public class OverlayService extends Service {
     }
 
     private void safeAddView(View v, WindowManager.LayoutParams p) {
-        try {
-            wm.addView(v, p);
-        } catch (Throwable e) {
+        try { wm.addView(v, p); }
+        catch (Throwable e) {
             logCrash("addView", e);
             updateStatus("Overlay permission lost");
             stopSelf();
@@ -397,18 +318,14 @@ public class OverlayService extends Service {
     }
 
     private void safeUpdate(View v, WindowManager.LayoutParams p) {
-        try {
-            wm.updateViewLayout(v, p);
-        } catch (Throwable e) {
-            logCrash("updateViewLayout", e);
-        }
+        try { wm.updateViewLayout(v, p); }
+        catch (Throwable e) { logCrash("updateViewLayout", e); }
     }
 
     private void safeRemove(View v) {
         if (v == null) return;
-        try {
-            wm.removeView(v);
-        } catch (Throwable ignored) {}
+        try { wm.removeView(v); }
+        catch (Throwable ignored) {}
     }
 
     // =====================================================
@@ -416,28 +333,15 @@ public class OverlayService extends Service {
     // =====================================================
 
     private void addSensor() {
-
         DisplayMetrics dm = getResources().getDisplayMetrics();
-
         int i = sensors.size();
-
         int size = dp(DEFAULT_SIZE);
-
-        addSensor(
-                size,
-                size,
-                dm.widthPixels / 2 - size / 2
-                        + (i % 3 - 1) * dp(75),
-                dm.heightPixels / 4 + (i / 3) * dp(85)
-        );
+        addSensor(size, size,
+                dm.widthPixels / 2 - size / 2 + (i % 3 - 1) * dp(75),
+                dm.heightPixels / 4 + (i / 3) * dp(85));
     }
 
-    private void addSensor(
-            int width,
-            int height,
-            int x,
-            int y
-    ) {
+    private void addSensor(int width, int height, int x, int y) {
 
         if (sensors.size() >= MAX_SENSORS) {
             updateStatus("Maximum 8 sensors");
@@ -445,297 +349,171 @@ public class OverlayService extends Service {
         }
 
         Sensor s = new Sensor();
-
         s.width = clamp(width, dp(MIN_SIZE), dp(MAX_SIZE));
         s.height = clamp(height, dp(MIN_SIZE), dp(MAX_SIZE));
 
         FrameLayout container = new FrameLayout(this);
-
         container.setClipChildren(false);
         container.setClipToPadding(false);
 
         View border = new View(this);
         border.setBackground(sensorBackground(YELLOW));
-
-        FrameLayout.LayoutParams borderParams =
-                new FrameLayout.LayoutParams(-1, -1);
-
-        container.addView(border, borderParams);
+        container.addView(border, new FrameLayout.LayoutParams(-1, -1));
 
         TextView handle = new TextView(this);
-
         handle.setText("◢");
         handle.setTextSize(15);
         handle.setTextColor(Color.BLACK);
         handle.setGravity(Gravity.CENTER);
         handle.setBackground(roundBg(YELLOW, dp(5)));
-
-        FrameLayout.LayoutParams handleParams =
-                new FrameLayout.LayoutParams(
-                        dp(25),
-                        dp(25),
-                        Gravity.BOTTOM | Gravity.RIGHT
-                );
-
-        container.addView(handle, handleParams);
+        container.addView(handle,
+                new FrameLayout.LayoutParams(dp(25), dp(25),
+                        Gravity.BOTTOM | Gravity.RIGHT));
 
         s.view = container;
         s.border = border;
         s.handle = handle;
-
         s.lp = params(s.width, s.height, x, y);
 
         safeAddView(s.view, s.lp);
-
         sensors.add(s);
 
         makeSensorDraggable(s);
         makeSensorResizable(s);
 
-        if (selectedSensor == null) {
-            selectedSensor = s;
-        }
-
+        if (selectedSensor == null) selectedSensor = s;
         updateSensorAppearance(s);
-
         main.postDelayed(this::readPositions, 100);
-
         updatePanel();
     }
 
     private void removeSensor() {
-
         if (sensors.size() <= 1) {
             updateStatus("Keep at least one sensor");
             return;
         }
-
         Sensor s = selectedSensor;
-
-        if (s == null) {
-            s = sensors.get(sensors.size() - 1);
-        }
-
+        if (s == null) s = sensors.get(sensors.size() - 1);
         sensors.remove(s);
-
         safeRemove(s.view);
-
         selectedSensor = sensors.get(sensors.size() - 1);
-
         updatePanel();
         saveSetup();
     }
 
     // =====================================================
-    // SENSOR SELECTION AND APPEARANCE
+    // SENSOR APPEARANCE
     // =====================================================
 
     private void selectSensor(Sensor selected) {
-
         selectedSensor = selected;
-
-        for (Sensor s : sensors) {
-            updateSensorAppearance(s);
-        }
-
+        for (Sensor s : sensors) updateSensorAppearance(s);
         updatePanel();
     }
 
     private void updateSensorAppearance(Sensor s) {
-
         if (s == null || s.border == null) return;
-
         int color;
-
-        if (s.lastHit) {
-            color = RED;
-        } else if (s == selectedSensor && !locked) {
-            color = CYAN;
-        } else if (s.base == null && locked) {
-            color = GRAY;
-        } else {
-            color = YELLOW;
-        }
-
+        if (s.lastHit) color = RED;
+        else if (s == selectedSensor && !locked) color = CYAN;
+        else if (s.base == null && locked) color = GRAY;
+        else color = YELLOW;
         s.border.setBackground(sensorBackground(color));
-
-        s.handle.setVisibility(
-                locked ? View.GONE : View.VISIBLE
-        );
+        s.handle.setVisibility(locked ? View.GONE : View.VISIBLE);
     }
 
     private GradientDrawable sensorBackground(int color) {
-
         GradientDrawable d = new GradientDrawable();
-
         d.setColor(Color.TRANSPARENT);
         d.setCornerRadius(dp(5));
         d.setStroke(dp(3), color);
-
         return d;
     }
 
     // =====================================================
-    // SENSOR DRAGGING / RESIZING
+    // SENSOR DRAG / RESIZE
     // =====================================================
 
     private void makeSensorDraggable(Sensor s) {
-
         s.view.setOnTouchListener(new View.OnTouchListener() {
-
             float downX, downY;
             int startX, startY;
             boolean moved;
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
-
                 if (locked) return true;
-
                 switch (e.getActionMasked()) {
-
                     case MotionEvent.ACTION_DOWN:
-
                         selectSensor(s);
-
-                        downX = e.getRawX();
-                        downY = e.getRawY();
-
-                        startX = s.lp.x;
-                        startY = s.lp.y;
-
+                        downX = e.getRawX(); downY = e.getRawY();
+                        startX = s.lp.x; startY = s.lp.y;
                         moved = false;
-
                         return true;
-
                     case MotionEvent.ACTION_MOVE:
-
                         float dx = e.getRawX() - downX;
                         float dy = e.getRawY() - downY;
-
-                        if (Math.abs(dx) + Math.abs(dy) > dp(4)) {
-                            moved = true;
-                        }
-
+                        if (Math.abs(dx) + Math.abs(dy) > dp(4)) moved = true;
                         if (moved) {
-
                             s.lp.x = startX + Math.round(dx);
                             s.lp.y = startY + Math.round(dy);
-
                             safeUpdate(s.view, s.lp);
-
                             s.base = null;
                         }
-
                         return true;
-
                     case MotionEvent.ACTION_UP:
-
-                        if (moved) {
-                            saveSetup();
-                            readPositions();
-                        }
-
+                        if (moved) { saveSetup(); readPositions(); }
                         return true;
                 }
-
                 return true;
             }
         });
     }
 
     private void makeSensorResizable(Sensor s) {
-
         s.handle.setOnTouchListener(new View.OnTouchListener() {
-
             float downX, downY;
-
             int startWidth, startHeight;
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
-
                 if (locked) return true;
-
                 switch (e.getActionMasked()) {
-
                     case MotionEvent.ACTION_DOWN:
-
                         selectSensor(s);
-
-                        downX = e.getRawX();
-                        downY = e.getRawY();
-
-                        startWidth = s.width;
-                        startHeight = s.height;
-
+                        downX = e.getRawX(); downY = e.getRawY();
+                        startWidth = s.width; startHeight = s.height;
                         return true;
-
                     case MotionEvent.ACTION_MOVE:
-
                         int dx = Math.round(e.getRawX() - downX);
                         int dy = Math.round(e.getRawY() - downY);
-
-                        int newWidth = clamp(
-                                startWidth + dx,
-                                dp(MIN_SIZE),
-                                dp(MAX_SIZE)
-                        );
-
-                        int newHeight = clamp(
-                                startHeight + dy,
-                                dp(MIN_SIZE),
-                                dp(MAX_SIZE)
-                        );
-
-                        resizeSensor(s, newWidth, newHeight);
-
+                        resizeSensor(s,
+                                clamp(startWidth + dx, dp(MIN_SIZE), dp(MAX_SIZE)),
+                                clamp(startHeight + dy, dp(MIN_SIZE), dp(MAX_SIZE)));
                         return true;
-
                     case MotionEvent.ACTION_UP:
-
-                        saveSetup();
-                        readPositions();
-
+                        saveSetup(); readPositions();
                         return true;
                 }
-
                 return true;
             }
         });
     }
 
-    private void resizeSensor(
-            Sensor s,
-            int width,
-            int height
-    ) {
-
+    private void resizeSensor(Sensor s, int width, int height) {
         s.width = width;
         s.height = height;
-
         s.lp.width = width;
         s.lp.height = height;
-
         safeUpdate(s.view, s.lp);
-
         s.base = null;
-
         updatePanel();
     }
 
     private void changeSensorSize(int amount) {
-
         if (locked || selectedSensor == null) return;
-
         Sensor s = selectedSensor;
-
-        resizeSensor(
-                s,
-                s.width + dp(amount),
-                s.height + dp(amount)
-        );
-
+        resizeSensor(s, s.width + dp(amount), s.height + dp(amount));
         saveSetup();
     }
 
@@ -744,422 +522,235 @@ public class OverlayService extends Service {
     // =====================================================
 
     private GradientDrawable targetBackground() {
-
         GradientDrawable d = new GradientDrawable();
-
         d.setShape(GradientDrawable.OVAL);
         d.setColor(0xCC28C76F);
         d.setStroke(dp(3), Color.WHITE);
-
         return d;
     }
 
     private void changeTargetSize(int amount) {
-
         if (locked) return;
-
-        targetSize = clamp(
-                targetSize + dp(amount),
-                dp(MIN_SIZE),
-                dp(MAX_SIZE)
-        );
-
+        targetSize = clamp(targetSize + dp(amount), dp(MIN_SIZE), dp(MAX_SIZE));
         tp.width = targetSize;
         tp.height = targetSize;
-
         safeUpdate(target, tp);
-
         readPositions();
         saveSetup();
-
         updatePanel();
     }
 
     // =====================================================
-    // CONTROL PANEL UI
+    // CONTROL PANEL
     // =====================================================
 
     private void createPanel() {
 
         panel = new LinearLayout(this);
-
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(10), dp(8), dp(10), dp(8));
-
         panel.setBackground(roundBg(PANEL, dp(14)));
 
         header = new LinearLayout(this);
-
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-
         title.setText("  ◉  SENSOR CONTROL");
         title.setTextColor(Color.WHITE);
         title.setTextSize(13);
         title.setTypeface(null, 1);
+        header.addView(title, new LinearLayout.LayoutParams(0, dp(38), 1));
 
-        header.addView(
-                title,
-                new LinearLayout.LayoutParams(0, dp(38), 1)
-        );
-
-        // MINIMIZE BUTTON
         minimizeBtn = new TextView(this);
-
         minimizeBtn.setText("─");
         minimizeBtn.setTextColor(Color.WHITE);
         minimizeBtn.setTextSize(18);
         minimizeBtn.setGravity(Gravity.CENTER);
-
-        header.addView(
-                minimizeBtn,
-                new LinearLayout.LayoutParams(dp(38), dp(38))
-        );
-
+        header.addView(minimizeBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
         minimizeBtn.setOnClickListener(v -> toggleMinimize());
 
-        // CLOSE BUTTON
         TextView close = new TextView(this);
-
         close.setText("✕");
         close.setTextColor(0xFFFF6565);
         close.setTextSize(18);
         close.setGravity(Gravity.CENTER);
-
-        header.addView(
-                close,
-                new LinearLayout.LayoutParams(dp(38), dp(38))
-        );
-
+        header.addView(close, new LinearLayout.LayoutParams(dp(38), dp(38)));
         close.setOnClickListener(v -> stopSelf());
 
         panel.addView(header);
 
         stateTv = new TextView(this);
-
         stateTv.setTextColor(GREEN);
         stateTv.setTextSize(12);
         stateTv.setPadding(dp(5), dp(4), dp(5), dp(4));
-
         panel.addView(stateTv);
 
         selectedTv = new TextView(this);
-
         selectedTv.setTextColor(0xFFB7C4D8);
         selectedTv.setTextSize(11);
         selectedTv.setPadding(dp(5), dp(3), dp(5), dp(6));
-
         panel.addView(selectedTv);
 
         LinearLayout row1 = newRow();
-
         lockBtn = addButton(row1, "LOCK", v -> toggleLock());
-
         addButton(row1, "＋ ADD", v -> {
-            if (!locked) {
-                addSensor();
-                saveSetup();
-            }
+            if (!locked) { addSensor(); saveSetup(); }
         });
-
         addButton(row1, "－ DEL", v -> {
-            if (!locked) {
-                removeSensor();
-                saveSetup();
-            }
+            if (!locked) { removeSensor(); saveSetup(); }
         });
-
         panel.addView(row1);
 
         LinearLayout row2 = newRow();
-
         addButton(row2, "SENSOR −", v -> changeSensorSize(-8));
-
-        sensorSizeBtn = addButton(
-                row2,
-                "64 × 64",
-                v -> {
-                    if (selectedSensor != null) {
-                        updateStatus(
-                                "Selected sensor size: "
-                                        + dpToInt(selectedSensor.width)
-                                        + " × "
-                                        + dpToInt(selectedSensor.height)
-                                        + " dp"
-                        );
-                    }
-                }
-        );
-
+        sensorSizeBtn = addButton(row2, "64 × 64", v -> {
+            if (selectedSensor != null) {
+                updateStatus("Selected sensor size: "
+                        + dpToInt(selectedSensor.width) + " × "
+                        + dpToInt(selectedSensor.height) + " dp");
+            }
+        });
         addButton(row2, "SENSOR +", v -> changeSensorSize(8));
-
         panel.addView(row2);
 
         LinearLayout row3 = newRow();
-
         addButton(row3, "TAP SIZE −", v -> changeTargetSize(-8));
-
-        targetSizeBtn = addButton(
-                row3,
-                "TAP SIZE",
-                v -> updateStatus(
-                        "TAP size: " + dpToInt(targetSize) + " dp"
-                )
-        );
-
+        targetSizeBtn = addButton(row3, "TAP SIZE",
+                v -> updateStatus("TAP size: " + dpToInt(targetSize) + " dp"));
         addButton(row3, "TAP SIZE +", v -> changeTargetSize(8));
-
         panel.addView(row3);
 
         LinearLayout row4 = newRow();
-
-        delayBtn = addButton(
-                row4,
-                DELAYS[delayIdx] + "ms",
-                v -> {
-                    delayIdx = (delayIdx + 1) % DELAYS.length;
-                    delayBtn.setText(DELAYS[delayIdx] + "ms");
-                    saveSetup();
-                }
-        );
-
-        countBtn = addButton(
-                row4,
-                "×" + COUNTS[countIdx],
-                v -> {
-                    countIdx = (countIdx + 1) % COUNTS.length;
-                    countBtn.setText("×" + COUNTS[countIdx]);
-                    saveSetup();
-                }
-        );
-
+        delayBtn = addButton(row4, DELAYS[delayIdx] + "ms", v -> {
+            delayIdx = (delayIdx + 1) % DELAYS.length;
+            delayBtn.setText(DELAYS[delayIdx] + "ms");
+            saveSetup();
+        });
+        countBtn = addButton(row4, "×" + COUNTS[countIdx], v -> {
+            countIdx = (countIdx + 1) % COUNTS.length;
+            countBtn.setText("×" + COUNTS[countIdx]);
+            saveSetup();
+        });
         panel.addView(row4);
 
         TextView footer = new TextView(this);
-
-        footer.setText("Drag header to move • Tap ─ to minimize");
+        footer.setText("⚡ FAST MODE • Tap ─ to minimize");
         footer.setTextColor(GRAY);
         footer.setTextSize(10);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(8), 0, dp(3));
-
         panel.addView(footer);
 
-        bp = params(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                dp(10),
-                dp(50)
-        );
-
+        bp = params(WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT, dp(10), dp(50));
         bp.alpha = 1f;
-
         safeAddView(panel, bp);
-
-        // ✅ Drag the HEADER, but move the PANEL
         makeDraggable(header, bp);
-
         updatePanel();
     }
 
     private void toggleMinimize() {
-
         minimized = !minimized;
-
-        // Hide/show everything after header (index 0)
         for (int i = 1; i < panel.getChildCount(); i++) {
-            panel.getChildAt(i).setVisibility(
-                    minimized ? View.GONE : View.VISIBLE
-            );
+            panel.getChildAt(i).setVisibility(minimized ? View.GONE : View.VISIBLE);
         }
-
         minimizeBtn.setText(minimized ? "＋" : "─");
     }
 
     private LinearLayout newRow() {
-
         LinearLayout row = new LinearLayout(this);
-
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-
-        LinearLayout.LayoutParams rp =
-                new LinearLayout.LayoutParams(-1, dp(43));
-
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, dp(43));
         rp.topMargin = dp(3);
-
         row.setLayoutParams(rp);
-
         return row;
     }
 
-    private Button addButton(
-            LinearLayout row,
-            String label,
-            View.OnClickListener listener
-    ) {
-
+    private Button addButton(LinearLayout row, String label, View.OnClickListener listener) {
         Button b = new Button(this);
-
         b.setText(label);
         b.setTextColor(Color.WHITE);
         b.setTextSize(10);
         b.setAllCaps(false);
-
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
-
         b.setPadding(dp(3), 0, dp(3), 0);
-
         b.setBackground(roundBg(0xFF30394B, dp(8)));
-
-        LinearLayout.LayoutParams lp =
-                new LinearLayout.LayoutParams(0, dp(38), 1);
-
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1);
         lp.setMargins(dp(2), 0, dp(2), 0);
-
         row.addView(b, lp);
-
         b.setOnClickListener(listener);
-
         return b;
     }
 
     private void updatePanel() {
         try {
             if (panel == null || stateTv == null) return;
-
-            stateTv.setText(
-                    locked
-                            ? "● MONITORING ACTIVE"
-                            : "● EDIT MODE"
-            );
-
+            stateTv.setText(locked ? "● MONITORING ACTIVE" : "● EDIT MODE");
             stateTv.setTextColor(locked ? GREEN : YELLOW);
-
             if (selectedSensor != null && selectedTv != null) {
-
-                selectedTv.setText(
-                        "Selected sensor  |  "
-                                + (sensors.indexOf(selectedSensor) + 1)
-                                + " / "
-                                + sensors.size()
-                                + "     "
-                                + dpToInt(selectedSensor.width)
-                                + " × "
-                                + dpToInt(selectedSensor.height)
-                                + " dp"
-                );
-
+                selectedTv.setText("Selected sensor  |  "
+                        + (sensors.indexOf(selectedSensor) + 1) + " / " + sensors.size()
+                        + "     " + dpToInt(selectedSensor.width)
+                        + " × " + dpToInt(selectedSensor.height) + " dp");
                 if (sensorSizeBtn != null) {
-                    sensorSizeBtn.setText(
-                            dpToInt(selectedSensor.width)
-                                    + " × "
-                                    + dpToInt(selectedSensor.height)
-                    );
+                    sensorSizeBtn.setText(dpToInt(selectedSensor.width)
+                            + " × " + dpToInt(selectedSensor.height));
                 }
             } else if (selectedTv != null) {
                 selectedTv.setText("No sensor selected");
             }
-
-            if (targetSizeBtn != null) {
+            if (targetSizeBtn != null)
                 targetSizeBtn.setText("TAP " + dpToInt(targetSize) + "dp");
-            }
-
-            if (lockBtn != null) {
-                lockBtn.setText(locked ? "EDIT" : "LOCK");
-            }
-
-            if (delayBtn != null) {
-                delayBtn.setText(DELAYS[delayIdx] + "ms");
-            }
-
-            if (countBtn != null) {
-                countBtn.setText("×" + COUNTS[countIdx]);
-            }
+            if (lockBtn != null) lockBtn.setText(locked ? "EDIT" : "LOCK");
+            if (delayBtn != null) delayBtn.setText(DELAYS[delayIdx] + "ms");
+            if (countBtn != null) countBtn.setText("×" + COUNTS[countIdx]);
         } catch (Throwable e) {
             logCrash("updatePanel", e);
         }
     }
 
     private void updateStatus(String message) {
-
-        if (stateTv != null) {
-            stateTv.setText(message);
-        }
+        if (stateTv != null) stateTv.setText(message);
     }
 
     // =====================================================
-    // DRAGGABLE OVERLAYS
+    // DRAGGABLE
     // =====================================================
 
-    private void makeDraggable(
-            final View view,
-            final WindowManager.LayoutParams p
-    ) {
-
+    private void makeDraggable(final View view, final WindowManager.LayoutParams p) {
         view.setOnTouchListener(new View.OnTouchListener() {
-
             float downX, downY;
             int startX, startY;
             boolean moved;
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
-
                 switch (e.getActionMasked()) {
-
                     case MotionEvent.ACTION_DOWN:
-
-                        downX = e.getRawX();
-                        downY = e.getRawY();
-
-                        startX = p.x;
-                        startY = p.y;
-
+                        downX = e.getRawX(); downY = e.getRawY();
+                        startX = p.x; startY = p.y;
                         moved = false;
-
                         return true;
-
                     case MotionEvent.ACTION_MOVE:
-
                         float dx = e.getRawX() - downX;
                         float dy = e.getRawY() - downY;
-
-                        if (Math.abs(dx) + Math.abs(dy) > dp(4)) {
-                            moved = true;
-                        }
-
+                        if (Math.abs(dx) + Math.abs(dy) > dp(4)) moved = true;
                         if (moved) {
-
                             p.x = startX + Math.round(dx);
                             p.y = startY + Math.round(dy);
-
-                            // ✅ If dragging header, move the PANEL (window view),
-                            //    not the header (which is a child of panel).
-                            if (view == header && panel != null) {
-                                safeUpdate(panel, p);
-                            } else {
-                                safeUpdate(view, p);
-                            }
+                            if (view == header && panel != null) safeUpdate(panel, p);
+                            else safeUpdate(view, p);
                         }
-
                         return true;
-
                     case MotionEvent.ACTION_UP:
-
-                        if (moved) {
-                            saveSetup();
-                            readPositions();
-                        }
-
+                        if (moved) { saveSetup(); readPositions(); }
                         return true;
                 }
-
                 return true;
             }
         });
@@ -1170,40 +761,22 @@ public class OverlayService extends Service {
     // =====================================================
 
     private void toggleLock() {
-
         locked = !locked;
-
         int flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-
         for (Sensor s : sensors) {
-
-            if (locked) {
-                s.lp.flags |= flag;
-            } else {
-                s.lp.flags &= ~flag;
-            }
-
+            if (locked) s.lp.flags |= flag;
+            else s.lp.flags &= ~flag;
             safeUpdate(s.view, s.lp);
-
             s.base = null;
             s.lastHit = false;
             s.lastFireMs = 0;
-
             updateSensorAppearance(s);
         }
-
-        if (locked) {
-            tp.flags |= flag;
-        } else {
-            tp.flags &= ~flag;
-        }
-
+        if (locked) tp.flags |= flag;
+        else tp.flags &= ~flag;
         safeUpdate(target, tp);
-
         needBase = locked;
-
         readPositions();
-
         updatePanel();
         saveSetup();
     }
@@ -1213,57 +786,41 @@ public class OverlayService extends Service {
     // =====================================================
 
     private void saveSetup() {
-
         if (wm == null || tp == null) return;
-
-        SharedPreferences.Editor e =
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit();
-
+        SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
         e.putInt("n", sensors.size());
-
         for (int i = 0; i < sensors.size(); i++) {
-
             Sensor s = sensors.get(i);
-
             e.putInt("sx" + i, s.lp.x);
             e.putInt("sy" + i, s.lp.y);
-
             e.putInt("sw" + i, s.width);
             e.putInt("sh" + i, s.height);
         }
-
         e.putInt("tx", tp.x);
         e.putInt("ty", tp.y);
-
         e.putInt("targetSize", targetSize);
-
         e.putInt("delay", delayIdx);
         e.putInt("count", countIdx);
-
         e.apply();
     }
 
     // =====================================================
-    // SCREEN CAPTURE — Android 14 safe
+    // SCREEN CAPTURE
     // =====================================================
 
     @SuppressLint("NewApi")
     private void setupCapture() {
 
         DisplayMetrics dm = new DisplayMetrics();
-
         try {
             DisplayManager displayManager = getSystemService(DisplayManager.class);
             Display systemDisplay = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
-
             if (systemDisplay == null) {
                 logCrash("setupCapture", new RuntimeException("Display is null"));
                 stopSelf();
                 return;
             }
-
             systemDisplay.getRealMetrics(dm);
-
         } catch (Throwable e) {
             logCrash("getRealMetrics", e);
             stopSelf();
@@ -1272,14 +829,11 @@ public class OverlayService extends Service {
 
         screenW = dm.widthPixels;
         screenH = dm.heightPixels;
+        if (screenW <= 0 || screenH <= 0) { stopSelf(); return; }
 
-        if (screenW <= 0 || screenH <= 0) {
-            stopSelf();
-            return;
-        }
-
-        captureW = Math.max(1, screenW / 2);
-        captureH = Math.max(1, screenH / 2);
+        // Full resolution for maximum sensitivity
+        captureW = screenW;
+        captureH = screenH;
 
         try {
             thread = new HandlerThread("capture");
@@ -1293,24 +847,15 @@ public class OverlayService extends Service {
 
         projectionCallback = new MediaProjection.Callback() {
             @Override
-            public void onStop() {
-                main.post(OverlayService.this::stopSelf);
-            }
+            public void onStop() { main.post(OverlayService.this::stopSelf); }
         };
 
-        try {
-            projection.registerCallback(projectionCallback, main);
-        } catch (Throwable e) {
-            logCrash("registerCallback", e);
-        }
+        try { projection.registerCallback(projectionCallback, main); }
+        catch (Throwable e) { logCrash("registerCallback", e); }
 
         try {
             reader = ImageReader.newInstance(
-                    captureW,
-                    captureH,
-                    PixelFormat.RGBA_8888,
-                    3
-            );
+                    captureW, captureH, PixelFormat.RGBA_8888, 3);
         } catch (Throwable e) {
             logCrash("ImageReader.newInstance", e);
             stopSelf();
@@ -1322,9 +867,7 @@ public class OverlayService extends Service {
                     Image img = null;
                     try {
                         img = r.acquireLatestImage();
-                        if (img != null) {
-                            analyze(img, captureW, captureH);
-                        }
+                        if (img != null) analyze(img, captureW, captureH);
                     } catch (Throwable e) {
                         logCrash("analyze", e);
                     } finally {
@@ -1339,8 +882,7 @@ public class OverlayService extends Service {
         try {
             display = projection.createVirtualDisplay(
                     "sensor",
-                    captureW,
-                    captureH,
+                    captureW, captureH,
                     dm.densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     reader.getSurface(),
@@ -1354,16 +896,14 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // POSITION READING
+    // POSITION
     // =====================================================
 
     private void readPositions() {
-
         for (Sensor s : sensors) {
             s.x = s.lp.x;
             s.y = s.lp.y;
         }
-
         if (tp != null) {
             tapX = tp.x + tp.width / 2;
             tapY = tp.y + tp.height / 2;
@@ -1371,7 +911,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN DETECTION
+    // ⚡ ANALYZE — ONE TAP PER DETECT (rising edge only)
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
@@ -1400,8 +940,6 @@ public class OverlayService extends Service {
             return;
         }
 
-        long now = System.currentTimeMillis();
-
         for (Sensor s : sensors) {
 
             final int[] base = s.base;
@@ -1409,6 +947,7 @@ public class OverlayService extends Service {
 
             boolean hit = covered(buf, ps, rs, s, base, w, h, scaleX, scaleY);
 
+            // ⚡ RISING EDGE ONLY — isang tap bawat bagong detect
             if (hit && !s.lastHit) {
 
                 s.lastHit = true;
@@ -1416,10 +955,8 @@ public class OverlayService extends Service {
                 final Sensor sensor = s;
                 main.post(() -> updateSensorAppearance(sensor));
 
-                if (now - s.lastFireMs > MIN_COOLDOWN_MS) {
-                    s.lastFireMs = now;
-                    main.postDelayed(this::fireTap, DELAYS[delayIdx]);
-                }
+                // ⚡ INSTANT — fire immediately, walang cooldown
+                main.post(this::fireTap);
 
             } else if (!hit && s.lastHit) {
 
@@ -1435,16 +972,8 @@ public class OverlayService extends Service {
     // BASE COLOR
     // =====================================================
 
-    private int[] average(
-            ByteBuffer buf,
-            int ps,
-            int rs,
-            Sensor s,
-            int w,
-            int h,
-            float scaleX,
-            float scaleY
-    ) {
+    private int[] average(ByteBuffer buf, int ps, int rs, Sensor s,
+                          int w, int h, float scaleX, float scaleY) {
 
         int sx = Math.round(s.x * scaleX);
         int sy = Math.round(s.y * scaleY);
@@ -1452,10 +981,8 @@ public class OverlayService extends Service {
         int sh = Math.max(1, Math.round(s.height * scaleY));
 
         int inset = Math.min(sw, sh) / 5;
-
         int x0 = Math.max(0, sx + inset);
         int y0 = Math.max(0, sy + inset);
-
         int x1 = Math.min(w - 1, sx + sw - inset);
         int y1 = Math.min(h - 1, sy + sh - inset);
 
@@ -1464,18 +991,14 @@ public class OverlayService extends Service {
         long red = 0, green = 0, blue = 0;
         int n = 0;
 
-        for (int y = y0; y < y1; y += 3) {
-
-            for (int x = x0; x < x1; x += 3) {
-
+        // ⚡ step = 2 for more samples = more sensitive
+        for (int y = y0; y < y1; y += 2) {
+            for (int x = x0; x < x1; x += 2) {
                 int i = y * rs + x * ps;
-
                 if (i < 0 || i + 2 >= buf.limit()) continue;
-
                 red += buf.get(i) & 255;
                 green += buf.get(i + 1) & 255;
                 blue += buf.get(i + 2) & 255;
-
                 n++;
             }
         }
@@ -1490,20 +1013,12 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // OBJECT DETECTION
+    // ⚡ OBJECT DETECTION — super sensitive
     // =====================================================
 
-    private boolean covered(
-            ByteBuffer buf,
-            int ps,
-            int rs,
-            Sensor s,
-            int[] base,
-            int w,
-            int h,
-            float scaleX,
-            float scaleY
-    ) {
+    private boolean covered(ByteBuffer buf, int ps, int rs, Sensor s,
+                            int[] base, int w, int h,
+                            float scaleX, float scaleY) {
 
         if (base == null) return false;
 
@@ -1513,10 +1028,8 @@ public class OverlayService extends Service {
         int sh = Math.max(1, Math.round(s.height * scaleY));
 
         int inset = Math.min(sw, sh) / 5;
-
         int x0 = Math.max(0, sx + inset);
         int y0 = Math.max(0, sy + inset);
-
         int x1 = Math.min(w - 1, sx + sw - inset);
         int y1 = Math.min(h - 1, sy + sh - inset);
 
@@ -1525,12 +1038,10 @@ public class OverlayService extends Service {
         int n = 0;
         int diff = 0;
 
-        for (int y = y0; y < y1; y += 3) {
-
-            for (int x = x0; x < x1; x += 3) {
-
+        // ⚡ step = 2 for more samples
+        for (int y = y0; y < y1; y += 2) {
+            for (int x = x0; x < x1; x += 2) {
                 int i = y * rs + x * ps;
-
                 if (i < 0 || i + 2 >= buf.limit()) continue;
 
                 int d =
@@ -1538,15 +1049,14 @@ public class OverlayService extends Service {
                         + Math.abs((buf.get(i + 1) & 255) - base[1])
                         + Math.abs((buf.get(i + 2) & 255) - base[2]);
 
-                if (d > COLOR_TOLERANCE) {
-                    diff++;
-                }
-
+                if (d > COLOR_TOLERANCE) diff++;
                 n++;
             }
         }
 
-        return n > 0 && diff > n / 4;
+        // ⚡ SUPER SENSITIVE — 1 out of 10 pixels changed = hit
+        // (dating 1 out of 4 = 25%, ngayon 10% lang)
+        return n > 0 && diff > n / 10;
     }
 
     // =====================================================
@@ -1569,18 +1079,13 @@ public class OverlayService extends Service {
         final int n = COUNTS[countIdx];
 
         for (int i = 0; i < n; i++) {
-
             main.postDelayed(() -> {
-                try {
-                    cs.tap(tx, ty);
-                } catch (Throwable e) {
-                    logCrash("cs.tap", e);
-                }
+                try { cs.tap(tx, ty); }
+                catch (Throwable e) { logCrash("cs.tap", e); }
             }, i * TAP_GAP);
         }
 
         taps++;
-
         updateStatus("TRIGGER #" + taps + "  |  ×" + n);
     }
 
@@ -1589,12 +1094,9 @@ public class OverlayService extends Service {
     // =====================================================
 
     private GradientDrawable roundBg(int color, int radius) {
-
         GradientDrawable d = new GradientDrawable();
-
         d.setColor(color);
         d.setCornerRadius(radius);
-
         return d;
     }
 
@@ -1603,15 +1105,11 @@ public class OverlayService extends Service {
     }
 
     private int dp(int value) {
-        return Math.round(
-                value * getResources().getDisplayMetrics().density
-        );
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     private int dpToInt(int pixels) {
-        return Math.round(
-                pixels / getResources().getDisplayMetrics().density
-        );
+        return Math.round(pixels / getResources().getDisplayMetrics().density);
     }
 
     // =====================================================
@@ -1620,21 +1118,15 @@ public class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
-
         saveSetup();
-
         main.removeCallbacksAndMessages(null);
 
         if (projection != null && projectionCallback != null) {
-            try {
-                projection.unregisterCallback(projectionCallback);
-            } catch (Throwable ignored) {}
+            try { projection.unregisterCallback(projectionCallback); }
+            catch (Throwable ignored) {}
         }
 
-        for (Sensor s : sensors) {
-            safeRemove(s.view);
-        }
-
+        for (Sensor s : sensors) safeRemove(s.view);
         safeRemove(target);
         safeRemove(panel);
 
@@ -1642,17 +1134,14 @@ public class OverlayService extends Service {
             try { display.release(); } catch (Throwable ignored) {}
             display = null;
         }
-
         if (reader != null) {
             try { reader.close(); } catch (Throwable ignored) {}
             reader = null;
         }
-
         if (projection != null) {
             try { projection.stop(); } catch (Throwable ignored) {}
             projection = null;
         }
-
         if (thread != null) {
             thread.quitSafely();
             thread = null;
