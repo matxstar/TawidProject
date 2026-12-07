@@ -81,8 +81,9 @@ public class MainActivity extends Activity {
         refreshStatus();
     }
 
+    // ⚠️ FIX: must be public — Activity.onWindowFocusChanged() is public
     @Override
-    protected void onWindowFocusChanged(boolean hasFocus) {
+    public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) refreshStatus();
     }
