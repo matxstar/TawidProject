@@ -22,6 +22,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.DisplayMetrics;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -31,7 +32,12 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.io.File;
+import java.io.FileWriter;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.ByteBuffer;
+import java.util.Date;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public class OverlayService extends Service {
@@ -41,7 +47,6 @@ public class OverlayService extends Service {
     private static final int[] COUNTS = {1, 2, 3, 5, 10};
     private static final long TAP_GAP = 400;
 
-    // Per-sensor cooldown so rapid flicker can't spam-fire taps
     private static final long MIN_COOLDOWN_MS = 250;
 
     private static final int MAX_SENSORS = 8;
@@ -98,6 +103,7 @@ public class OverlayService extends Service {
     private ImageReader reader;
 
     private HandlerThread thread;
+    private Handler bgHandler;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private volatile int tapX, tapY;
@@ -111,8 +117,45 @@ public class OverlayService extends Service {
     private int taps;
 
     private int captureW, captureH;
+    private int screenW, screenH;
 
     private MediaProjection.Callback projectionCallback;
+
+    // =====================================================
+    // CRASH LOGGER
+    // =====================================================
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        installCrashLogger();
+    }
+
+    private void installCrashLogger() {
+
+        final Thread.UncaughtExceptionHandler prev =
+                Thread.getDefaultUncaughtExceptionHandler();
+
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+
+            try {
+                StringWriter sw = new StringWriter();
+                e.printStackTrace(new PrintWriter(sw));
+
+                File dir = getExternalFilesDir(null);
+                if (dir != null) {
+                    File f = new File(dir, "crash.txt");
+                    FileWriter fw = new FileWriter(f, true);
+                    fw.write("=== " + new Date() + " ===\n");
+                    fw.write(sw.toString());
+                    fw.write("\n\n");
+                    fw.close();
+                }
+            } catch (Throwable ignored) {}
+
+            if (prev != null) prev.uncaughtException(t, e);
+        });
+    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -126,59 +169,82 @@ public class OverlayService extends Service {
             return START_NOT_STICKY;
         }
 
-        NotificationManager nm =
-                getSystemService(NotificationManager.class);
+        try {
+            NotificationManager nm =
+                    getSystemService(NotificationManager.class);
 
-        nm.createNotificationChannel(
-                new NotificationChannel(
-                        "sensor",
-                        "Auto Clicker Sensor",
-                        NotificationManager.IMPORTANCE_LOW
-                )
-        );
-
-        Notification notification =
-                new Notification.Builder(this, "sensor")
-                        .setContentTitle("Auto Clicker Sensor")
-                        .setContentText("Sensor monitoring is active")
-                        .setSmallIcon(android.R.drawable.ic_menu_compass)
-                        .build();
-
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(
-                    1,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            nm.createNotificationChannel(
+                    new NotificationChannel(
+                            "sensor",
+                            "Auto Clicker Sensor",
+                            NotificationManager.IMPORTANCE_LOW
+                    )
             );
-        } else {
-            startForeground(1, notification);
-        }
 
-        int code = intent.getIntExtra("code", 0);
+            Notification notification =
+                    new Notification.Builder(this, "sensor")
+                            .setContentTitle("Auto Clicker Sensor")
+                            .setContentText("Sensor monitoring is active")
+                            .setSmallIcon(android.R.drawable.ic_menu_compass)
+                            .build();
 
-        Intent data;
-        if (Build.VERSION.SDK_INT >= 33) {
-            data = intent.getParcelableExtra("data", Intent.class);
-        } else {
-            data = intent.getParcelableExtra("data");
-        }
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(
+                        1,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                );
+            } else {
+                startForeground(1, notification);
+            }
 
-        MediaProjectionManager mpm =
-                getSystemService(MediaProjectionManager.class);
+            int code = intent.getIntExtra("code", 0);
 
-        projection = mpm.getMediaProjection(code, data);
+            Intent data;
+            if (Build.VERSION.SDK_INT >= 33) {
+                data = intent.getParcelableExtra("data", Intent.class);
+            } else {
+                data = intent.getParcelableExtra("data");
+            }
 
-        if (projection == null) {
+            MediaProjectionManager mpm =
+                    getSystemService(MediaProjectionManager.class);
+
+            projection = mpm.getMediaProjection(code, data);
+
+            if (projection == null) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+
+            wm = getSystemService(WindowManager.class);
+
+            setupOverlay();
+            setupCapture();
+
+        } catch (Throwable e) {
+            logCrash("onStartCommand", e);
             stopSelf();
-            return START_NOT_STICKY;
         }
-
-        wm = getSystemService(WindowManager.class);
-
-        setupOverlay();
-        setupCapture();
 
         return START_NOT_STICKY;
+    }
+
+    private void logCrash(String where, Throwable e) {
+        try {
+            StringWriter sw = new StringWriter();
+            e.printStackTrace(new PrintWriter(sw));
+
+            File dir = getExternalFilesDir(null);
+            if (dir != null) {
+                File f = new File(dir, "crash.txt");
+                FileWriter fw = new FileWriter(f, true);
+                fw.write("=== " + new Date() + " [" + where + "] ===\n");
+                fw.write(sw.toString());
+                fw.write("\n\n");
+                fw.close();
+            }
+        } catch (Throwable ignored) {}
     }
 
     // =====================================================
@@ -290,7 +356,7 @@ public class OverlayService extends Service {
         tp.x = prefs.getInt("tx", tp.x);
         tp.y = prefs.getInt("ty", tp.y);
 
-        wm.addView(target, tp);
+        safeAddView(target, tp);
 
         makeDraggable(target, tp);
 
@@ -299,6 +365,31 @@ public class OverlayService extends Service {
         createPanel();
 
         main.postDelayed(this::readPositions, 300);
+    }
+
+    private void safeAddView(View v, WindowManager.LayoutParams p) {
+        try {
+            wm.addView(v, p);
+        } catch (Throwable e) {
+            logCrash("addView", e);
+            updateStatus("Overlay permission lost");
+            stopSelf();
+        }
+    }
+
+    private void safeUpdate(View v, WindowManager.LayoutParams p) {
+        try {
+            wm.updateViewLayout(v, p);
+        } catch (Throwable e) {
+            logCrash("updateViewLayout", e);
+        }
+    }
+
+    private void safeRemove(View v) {
+        if (v == null) return;
+        try {
+            wm.removeView(v);
+        } catch (Throwable ignored) {}
     }
 
     // =====================================================
@@ -352,8 +443,6 @@ public class OverlayService extends Service {
 
         container.addView(border, borderParams);
 
-        // RESIZE HANDLE
-
         TextView handle = new TextView(this);
 
         handle.setText("◢");
@@ -377,7 +466,7 @@ public class OverlayService extends Service {
 
         s.lp = params(s.width, s.height, x, y);
 
-        wm.addView(s.view, s.lp);
+        safeAddView(s.view, s.lp);
 
         sensors.add(s);
 
@@ -410,10 +499,7 @@ public class OverlayService extends Service {
 
         sensors.remove(s);
 
-        try {
-            wm.removeView(s.view);
-        } catch (Exception ignored) {
-        }
+        safeRemove(s.view);
 
         selectedSensor = sensors.get(sensors.size() - 1);
 
@@ -465,14 +551,13 @@ public class OverlayService extends Service {
 
         d.setColor(Color.TRANSPARENT);
         d.setCornerRadius(dp(5));
-
         d.setStroke(dp(3), color);
 
         return d;
     }
 
     // =====================================================
-    // SENSOR DRAGGING
+    // SENSOR DRAGGING / RESIZING
     // =====================================================
 
     private void makeSensorDraggable(Sensor s) {
@@ -518,7 +603,7 @@ public class OverlayService extends Service {
                             s.lp.x = startX + Math.round(dx);
                             s.lp.y = startY + Math.round(dy);
 
-                            wm.updateViewLayout(s.view, s.lp);
+                            safeUpdate(s.view, s.lp);
 
                             s.base = null;
                         }
@@ -539,10 +624,6 @@ public class OverlayService extends Service {
             }
         });
     }
-
-    // =====================================================
-    // SENSOR RESIZING
-    // =====================================================
 
     private void makeSensorResizable(Sensor s) {
 
@@ -617,7 +698,7 @@ public class OverlayService extends Service {
         s.lp.width = width;
         s.lp.height = height;
 
-        wm.updateViewLayout(s.view, s.lp);
+        safeUpdate(s.view, s.lp);
 
         s.base = null;
 
@@ -667,7 +748,7 @@ public class OverlayService extends Service {
         tp.width = targetSize;
         tp.height = targetSize;
 
-        wm.updateViewLayout(target, tp);
+        safeUpdate(target, tp);
 
         readPositions();
         saveSetup();
@@ -687,8 +768,6 @@ public class OverlayService extends Service {
         panel.setPadding(dp(10), dp(8), dp(10), dp(8));
 
         panel.setBackground(roundBg(PANEL, dp(14)));
-
-        // HEADER
 
         header = new LinearLayout(this);
 
@@ -723,8 +802,6 @@ public class OverlayService extends Service {
 
         panel.addView(header);
 
-        // STATUS
-
         stateTv = new TextView(this);
 
         stateTv.setTextColor(GREEN);
@@ -740,8 +817,6 @@ public class OverlayService extends Service {
         selectedTv.setPadding(dp(5), dp(3), dp(5), dp(6));
 
         panel.addView(selectedTv);
-
-        // ROW 1
 
         LinearLayout row1 = newRow();
 
@@ -762,8 +837,6 @@ public class OverlayService extends Service {
         });
 
         panel.addView(row1);
-
-        // ROW 2 - SENSOR SIZE
 
         LinearLayout row2 = newRow();
 
@@ -789,8 +862,6 @@ public class OverlayService extends Service {
 
         panel.addView(row2);
 
-        // ROW 3 - TARGET SIZE
-
         LinearLayout row3 = newRow();
 
         addButton(row3, "TAP SIZE −", v -> changeTargetSize(-8));
@@ -806,8 +877,6 @@ public class OverlayService extends Service {
         addButton(row3, "TAP SIZE +", v -> changeTargetSize(8));
 
         panel.addView(row3);
-
-        // ROW 4 - DELAY AND COUNT
 
         LinearLayout row4 = newRow();
 
@@ -833,8 +902,6 @@ public class OverlayService extends Service {
 
         panel.addView(row4);
 
-        // FOOTER
-
         TextView footer = new TextView(this);
 
         footer.setText("Drag header to move • Drag corner to resize");
@@ -854,9 +921,8 @@ public class OverlayService extends Service {
 
         bp.alpha = 1f;
 
-        wm.addView(panel, bp);
+        safeAddView(panel, bp);
 
-        // Drag ONLY the header — not the whole panel, so buttons stay clickable
         makeDraggable(header, bp);
 
         updatePanel();
@@ -1018,7 +1084,7 @@ public class OverlayService extends Service {
                             p.x = startX + Math.round(dx);
                             p.y = startY + Math.round(dy);
 
-                            wm.updateViewLayout(view, p);
+                            safeUpdate(view, p);
                         }
 
                         return true;
@@ -1056,9 +1122,8 @@ public class OverlayService extends Service {
                 s.lp.flags &= ~flag;
             }
 
-            wm.updateViewLayout(s.view, s.lp);
+            safeUpdate(s.view, s.lp);
 
-            // Always reset baseline on toggle; needBase rebuilds when locking
             s.base = null;
             s.lastHit = false;
             s.lastFireMs = 0;
@@ -1072,7 +1137,7 @@ public class OverlayService extends Service {
             tp.flags &= ~flag;
         }
 
-        wm.updateViewLayout(target, tp);
+        safeUpdate(target, tp);
 
         needBase = locked;
 
@@ -1118,22 +1183,52 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN CAPTURE
+    // SCREEN CAPTURE — crash-safe
     // =====================================================
 
     private void setupCapture() {
 
         DisplayMetrics dm = new DisplayMetrics();
 
-        wm.getDefaultDisplay().getRealMetrics(dm);
+        // CRASH FIX #1: getDefaultDisplay() throws on API 30+
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Display d = getDisplay();
+                if (d == null) {
+                    stopSelf();
+                    return;
+                }
+                d.getRealMetrics(dm);
+            } else {
+                wm.getDefaultDisplay().getRealMetrics(dm);
+            }
+        } catch (Throwable e) {
+            logCrash("getRealMetrics", e);
+            stopSelf();
+            return;
+        }
 
-        captureW = dm.widthPixels;
-        captureH = dm.heightPixels;
+        screenW = dm.widthPixels;
+        screenH = dm.heightPixels;
 
-        thread = new HandlerThread("capture");
-        thread.start();
+        if (screenW <= 0 || screenH <= 0) {
+            stopSelf();
+            return;
+        }
 
-        Handler bg = new Handler(thread.getLooper());
+        // CRASH FIX #2: downscale capture to halve memory
+        captureW = Math.max(1, screenW / 2);
+        captureH = Math.max(1, screenH / 2);
+
+        try {
+            thread = new HandlerThread("capture");
+            thread.start();
+            bgHandler = new Handler(thread.getLooper());
+        } catch (Throwable e) {
+            logCrash("HandlerThread", e);
+            stopSelf();
+            return;
+        }
 
         projectionCallback = new MediaProjection.Callback() {
             @Override
@@ -1142,14 +1237,25 @@ public class OverlayService extends Service {
             }
         };
 
-        projection.registerCallback(projectionCallback, main);
+        try {
+            projection.registerCallback(projectionCallback, main);
+        } catch (Throwable e) {
+            logCrash("registerCallback", e);
+        }
 
-        reader = ImageReader.newInstance(
-                captureW,
-                captureH,
-                PixelFormat.RGBA_8888,
-                2
-        );
+        // CRASH FIX #3: catch OOM / IllegalArgument
+        try {
+            reader = ImageReader.newInstance(
+                    captureW,
+                    captureH,
+                    PixelFormat.RGBA_8888,
+                    3
+            );
+        } catch (Throwable e) {
+            logCrash("ImageReader.newInstance", e);
+            stopSelf();
+            return;
+        }
 
         reader.setOnImageAvailableListener(
                 r -> {
@@ -1161,38 +1267,40 @@ public class OverlayService extends Service {
                         if (img != null) {
                             analyze(img, captureW, captureH);
                         }
-                    } catch (Exception ignored) {
+                    } catch (Throwable e) {
+                        logCrash("analyze", e);
                     } finally {
                         if (img != null) {
                             try {
                                 img.close();
-                            } catch (Exception ignored) {}
+                            } catch (Throwable ignored) {}
                         }
                     }
                 },
-                bg
+                bgHandler
         );
 
-        display = projection.createVirtualDisplay(
-                "sensor",
-                captureW,
-                captureH,
-                dm.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                reader.getSurface(),
-                null,
-                bg
-        );
+        try {
+            display = projection.createVirtualDisplay(
+                    "sensor",
+                    captureW,
+                    captureH,
+                    dm.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    reader.getSurface(),
+                    null,
+                    bgHandler
+            );
+        } catch (Throwable e) {
+            logCrash("createVirtualDisplay", e);
+            stopSelf();
+        }
     }
 
     // =====================================================
     // POSITION READING
     // =====================================================
 
-    /**
-     * Uses lp.x / lp.y directly — same coordinate space as the VirtualDisplay
-     * because we use FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS on overlays.
-     */
     private void readPositions() {
 
         for (Sensor s : sensors) {
@@ -1207,7 +1315,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN DETECTION  — per-sensor rising edge
+    // SCREEN DETECTION — per-sensor rising edge
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
@@ -1220,9 +1328,13 @@ public class OverlayService extends Service {
         int ps = plane.getPixelStride();
         int rs = plane.getRowStride();
 
+        // Scale factor: screen coords → capture coords
+        float scaleX = (float) w / screenW;
+        float scaleY = (float) h / screenH;
+
         if (needBase) {
             for (Sensor s : sensors) {
-                s.base = average(buf, ps, rs, s, w, h);
+                s.base = average(buf, ps, rs, s, w, h, scaleX, scaleY);
                 s.lastHit = false;
 
                 final Sensor sensor = s;
@@ -1237,11 +1349,12 @@ public class OverlayService extends Service {
 
         for (Sensor s : sensors) {
 
-            if (s.base == null) continue;
+            // CRASH FIX #5: snapshot base so another thread can't null it mid-read
+            final int[] base = s.base;
+            if (base == null) continue;
 
-            boolean hit = covered(buf, ps, rs, s, w, h);
+            boolean hit = covered(buf, ps, rs, s, base, w, h, scaleX, scaleY);
 
-            // New detection transition
             if (hit && !s.lastHit) {
 
                 s.lastHit = true;
@@ -1249,11 +1362,8 @@ public class OverlayService extends Service {
                 final Sensor sensor = s;
                 main.post(() -> updateSensorAppearance(sensor));
 
-                // Per-sensor cooldown so flicker can't spam-fire taps
                 if (now - s.lastFireMs > MIN_COOLDOWN_MS) {
                     s.lastFireMs = now;
-
-                    // Trigger on every new detection
                     main.postDelayed(this::fireTap, DELAYS[delayIdx]);
                 }
 
@@ -1277,16 +1387,23 @@ public class OverlayService extends Service {
             int rs,
             Sensor s,
             int w,
-            int h
+            int h,
+            float scaleX,
+            float scaleY
     ) {
 
-        int inset = Math.min(s.width, s.height) / 5;
+        int sx = Math.round(s.x * scaleX);
+        int sy = Math.round(s.y * scaleY);
+        int sw = Math.max(1, Math.round(s.width * scaleX));
+        int sh = Math.max(1, Math.round(s.height * scaleY));
 
-        int x0 = Math.max(0, s.x + inset);
-        int y0 = Math.max(0, s.y + inset);
+        int inset = Math.min(sw, sh) / 5;
 
-        int x1 = Math.min(w - 1, s.x + s.width - inset);
-        int y1 = Math.min(h - 1, s.y + s.height - inset);
+        int x0 = Math.max(0, sx + inset);
+        int y0 = Math.max(0, sy + inset);
+
+        int x1 = Math.min(w - 1, sx + sw - inset);
+        int y1 = Math.min(h - 1, sy + sh - inset);
 
         if (x1 <= x0 || y1 <= y0) return null;
 
@@ -1299,7 +1416,7 @@ public class OverlayService extends Service {
 
                 int i = y * rs + x * ps;
 
-                if (i + 2 >= buf.limit()) continue;
+                if (i < 0 || i + 2 >= buf.limit()) continue;
 
                 red += buf.get(i) & 255;
                 green += buf.get(i + 1) & 255;
@@ -1327,19 +1444,27 @@ public class OverlayService extends Service {
             int ps,
             int rs,
             Sensor s,
+            int[] base,
             int w,
-            int h
+            int h,
+            float scaleX,
+            float scaleY
     ) {
 
-        if (s.base == null) return false;
+        if (base == null) return false;
 
-        int inset = Math.min(s.width, s.height) / 5;
+        int sx = Math.round(s.x * scaleX);
+        int sy = Math.round(s.y * scaleY);
+        int sw = Math.max(1, Math.round(s.width * scaleX));
+        int sh = Math.max(1, Math.round(s.height * scaleY));
 
-        int x0 = Math.max(0, s.x + inset);
-        int y0 = Math.max(0, s.y + inset);
+        int inset = Math.min(sw, sh) / 5;
 
-        int x1 = Math.min(w - 1, s.x + s.width - inset);
-        int y1 = Math.min(h - 1, s.y + s.height - inset);
+        int x0 = Math.max(0, sx + inset);
+        int y0 = Math.max(0, sy + inset);
+
+        int x1 = Math.min(w - 1, sx + sw - inset);
+        int y1 = Math.min(h - 1, sy + sh - inset);
 
         if (x1 <= x0 || y1 <= y0) return false;
 
@@ -1352,12 +1477,12 @@ public class OverlayService extends Service {
 
                 int i = y * rs + x * ps;
 
-                if (i + 2 >= buf.limit()) continue;
+                if (i < 0 || i + 2 >= buf.limit()) continue;
 
                 int d =
-                        Math.abs((buf.get(i) & 255) - s.base[0])
-                        + Math.abs((buf.get(i + 1) & 255) - s.base[1])
-                        + Math.abs((buf.get(i + 2) & 255) - s.base[2]);
+                        Math.abs((buf.get(i) & 255) - base[0])
+                        + Math.abs((buf.get(i + 1) & 255) - base[1])
+                        + Math.abs((buf.get(i + 2) & 255) - base[2]);
 
                 if (d > COLOR_TOLERANCE) {
                     diff++;
@@ -1378,24 +1503,27 @@ public class OverlayService extends Service {
 
         if (!locked) return;
 
+        // CRASH FIX #4: proper ClickService null + connected check
         final ClickService cs = ClickService.instance;
 
-        if (cs == null) {
+        if (cs == null || !cs.isConnected()) {
             updateStatus("Enable Accessibility Service");
             return;
         }
 
-        // Snapshot coordinates so later drags don't move queued taps
         final int tx = tapX;
         final int ty = tapY;
         final int n = COUNTS[countIdx];
 
         for (int i = 0; i < n; i++) {
 
-            main.postDelayed(
-                    () -> cs.tap(tx, ty),
-                    i * TAP_GAP
-            );
+            main.postDelayed(() -> {
+                try {
+                    cs.tap(tx, ty);
+                } catch (Throwable e) {
+                    logCrash("cs.tap", e);
+                }
+            }, i * TAP_GAP);
         }
 
         taps++;
@@ -1447,44 +1575,35 @@ public class OverlayService extends Service {
         if (projection != null && projectionCallback != null) {
             try {
                 projection.unregisterCallback(projectionCallback);
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
         }
 
-        if (wm != null) {
-
-            for (Sensor s : sensors) {
-                try {
-                    wm.removeView(s.view);
-                } catch (Exception ignored) {}
-            }
-
-            if (target != null) {
-                try {
-                    wm.removeView(target);
-                } catch (Exception ignored) {}
-            }
-
-            if (panel != null) {
-                try {
-                    wm.removeView(panel);
-                } catch (Exception ignored) {}
-            }
+        for (Sensor s : sensors) {
+            safeRemove(s.view);
         }
+
+        safeRemove(target);
+        safeRemove(panel);
 
         if (display != null) {
-            try { display.release(); } catch (Exception ignored) {}
+            try { display.release(); } catch (Throwable ignored) {}
+            display = null;
         }
 
         if (reader != null) {
-            try { reader.close(); } catch (Exception ignored) {}
+            try { reader.close(); } catch (Throwable ignored) {}
+            reader = null;
         }
 
         if (projection != null) {
-            try { projection.stop(); } catch (Exception ignored) {}
+            try { projection.stop(); } catch (Throwable ignored) {}
+            // CRASH FIX #6: null it out so re-start doesn't reuse dead projection
+            projection = null;
         }
 
         if (thread != null) {
             thread.quitSafely();
+            thread = null;
         }
 
         super.onDestroy();
