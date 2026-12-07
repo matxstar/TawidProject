@@ -90,6 +90,7 @@ public class OverlayService extends Service {
     private LinearLayout header;
     private TextView stateTv;
     private TextView selectedTv;
+    private TextView minimizeBtn;
 
     private Button lockBtn;
     private Button delayBtn;
@@ -111,6 +112,7 @@ public class OverlayService extends Service {
 
     private volatile boolean locked;
     private volatile boolean needBase;
+    private volatile boolean minimized;
 
     private int targetSize;
     private int delayIdx = 1;
@@ -803,6 +805,22 @@ public class OverlayService extends Service {
                 new LinearLayout.LayoutParams(0, dp(38), 1)
         );
 
+        // MINIMIZE BUTTON
+        minimizeBtn = new TextView(this);
+
+        minimizeBtn.setText("─");
+        minimizeBtn.setTextColor(Color.WHITE);
+        minimizeBtn.setTextSize(18);
+        minimizeBtn.setGravity(Gravity.CENTER);
+
+        header.addView(
+                minimizeBtn,
+                new LinearLayout.LayoutParams(dp(38), dp(38))
+        );
+
+        minimizeBtn.setOnClickListener(v -> toggleMinimize());
+
+        // CLOSE BUTTON
         TextView close = new TextView(this);
 
         close.setText("✕");
@@ -921,7 +939,7 @@ public class OverlayService extends Service {
 
         TextView footer = new TextView(this);
 
-        footer.setText("Drag header to move • Drag corner to resize");
+        footer.setText("Drag header to move • Tap ─ to minimize");
         footer.setTextColor(GRAY);
         footer.setTextSize(10);
         footer.setGravity(Gravity.CENTER);
@@ -940,9 +958,24 @@ public class OverlayService extends Service {
 
         safeAddView(panel, bp);
 
+        // ✅ Drag the HEADER, but move the PANEL
         makeDraggable(header, bp);
 
         updatePanel();
+    }
+
+    private void toggleMinimize() {
+
+        minimized = !minimized;
+
+        // Hide/show everything after header (index 0)
+        for (int i = 1; i < panel.getChildCount(); i++) {
+            panel.getChildAt(i).setVisibility(
+                    minimized ? View.GONE : View.VISIBLE
+            );
+        }
+
+        minimizeBtn.setText(minimized ? "＋" : "─");
     }
 
     private LinearLayout newRow() {
@@ -997,54 +1030,59 @@ public class OverlayService extends Service {
     }
 
     private void updatePanel() {
+        try {
+            if (panel == null || stateTv == null) return;
 
-        if (panel == null || stateTv == null) return;
-
-        stateTv.setText(
-                locked
-                        ? "● MONITORING ACTIVE"
-                        : "● EDIT MODE"
-        );
-
-        stateTv.setTextColor(locked ? GREEN : YELLOW);
-
-        if (selectedSensor != null && selectedTv != null) {
-
-            selectedTv.setText(
-                    "Selected sensor  |  "
-                            + (sensors.indexOf(selectedSensor) + 1)
-                            + " / "
-                            + sensors.size()
-                            + "     "
-                            + dpToInt(selectedSensor.width)
-                            + " × "
-                            + dpToInt(selectedSensor.height)
-                            + " dp"
+            stateTv.setText(
+                    locked
+                            ? "● MONITORING ACTIVE"
+                            : "● EDIT MODE"
             );
 
-            if (sensorSizeBtn != null) {
-                sensorSizeBtn.setText(
-                        dpToInt(selectedSensor.width)
+            stateTv.setTextColor(locked ? GREEN : YELLOW);
+
+            if (selectedSensor != null && selectedTv != null) {
+
+                selectedTv.setText(
+                        "Selected sensor  |  "
+                                + (sensors.indexOf(selectedSensor) + 1)
+                                + " / "
+                                + sensors.size()
+                                + "     "
+                                + dpToInt(selectedSensor.width)
                                 + " × "
                                 + dpToInt(selectedSensor.height)
+                                + " dp"
                 );
+
+                if (sensorSizeBtn != null) {
+                    sensorSizeBtn.setText(
+                            dpToInt(selectedSensor.width)
+                                    + " × "
+                                    + dpToInt(selectedSensor.height)
+                    );
+                }
+            } else if (selectedTv != null) {
+                selectedTv.setText("No sensor selected");
             }
-        }
 
-        if (targetSizeBtn != null) {
-            targetSizeBtn.setText("TAP " + dpToInt(targetSize) + "dp");
-        }
+            if (targetSizeBtn != null) {
+                targetSizeBtn.setText("TAP " + dpToInt(targetSize) + "dp");
+            }
 
-        if (lockBtn != null) {
-            lockBtn.setText(locked ? "EDIT" : "LOCK");
-        }
+            if (lockBtn != null) {
+                lockBtn.setText(locked ? "EDIT" : "LOCK");
+            }
 
-        if (delayBtn != null) {
-            delayBtn.setText(DELAYS[delayIdx] + "ms");
-        }
+            if (delayBtn != null) {
+                delayBtn.setText(DELAYS[delayIdx] + "ms");
+            }
 
-        if (countBtn != null) {
-            countBtn.setText("×" + COUNTS[countIdx]);
+            if (countBtn != null) {
+                countBtn.setText("×" + COUNTS[countIdx]);
+            }
+        } catch (Throwable e) {
+            logCrash("updatePanel", e);
         }
     }
 
@@ -1060,8 +1098,8 @@ public class OverlayService extends Service {
     // =====================================================
 
     private void makeDraggable(
-            View view,
-            WindowManager.LayoutParams p
+            final View view,
+            final WindowManager.LayoutParams p
     ) {
 
         view.setOnTouchListener(new View.OnTouchListener() {
@@ -1101,7 +1139,13 @@ public class OverlayService extends Service {
                             p.x = startX + Math.round(dx);
                             p.y = startY + Math.round(dy);
 
-                            safeUpdate(view, p);
+                            // ✅ If dragging header, move the PANEL (window view),
+                            //    not the header (which is a child of panel).
+                            if (view == header && panel != null) {
+                                safeUpdate(panel, p);
+                            } else {
+                                safeUpdate(view, p);
+                            }
                         }
 
                         return true;
@@ -1200,7 +1244,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN CAPTURE — Android 14 safe (DisplayManager)
+    // SCREEN CAPTURE — Android 14 safe
     // =====================================================
 
     @SuppressLint("NewApi")
@@ -1209,7 +1253,6 @@ public class OverlayService extends Service {
         DisplayMetrics dm = new DisplayMetrics();
 
         try {
-            // ✅ DisplayManager is valid on Service context — no getDisplay() crash
             DisplayManager displayManager = getSystemService(DisplayManager.class);
             Display systemDisplay = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
 
