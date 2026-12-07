@@ -50,14 +50,16 @@ public class OverlayService extends Service {
 
     private static final int[] COUNTS = {1, 2, 3, 5, 10};
 
-    // ⚡ FAST — 30ms between burst taps (kung COUNTS > 1)
-    private static final long TAP_GAP = 30;
-
-    // ⚡ SPLIT-SECOND — 0ms cooldown = bawat rising edge, trigger agad
-    private static final long MIN_COOLDOWN_MS = 0;
+    // ⚡ FAST — 20ms between burst taps
+    private static final long TAP_GAP = 20;
 
     // ⚡ SUPER SENSITIVE — mas mababa = mas sensitive
-    private static final int COLOR_TOLERANCE = 25;
+    // 15 = kahit maliit na color change, detect agad
+    private static final int COLOR_TOLERANCE = 15;
+
+    // ⚡ SUPER SENSITIVE — 5% lang nagbago, hit na
+    // (dating 25%, ngayon 5% lang)
+    private static final int DIFF_DIVISOR = 20;
 
     private static final int MAX_SENSORS = 8;
     private static final int MIN_SIZE = 24;
@@ -635,7 +637,7 @@ public class OverlayService extends Service {
         panel.addView(row4);
 
         TextView footer = new TextView(this);
-        footer.setText("⚡ FAST MODE • Tap ─ to minimize");
+        footer.setText("⚡ SENSITIVE + FAST MODE • Tap ─ to minimize");
         footer.setTextColor(GRAY);
         footer.setTextSize(10);
         footer.setGravity(Gravity.CENTER);
@@ -831,7 +833,6 @@ public class OverlayService extends Service {
         screenH = dm.heightPixels;
         if (screenW <= 0 || screenH <= 0) { stopSelf(); return; }
 
-        // Full resolution for maximum sensitivity
         captureW = screenW;
         captureH = screenH;
 
@@ -855,7 +856,7 @@ public class OverlayService extends Service {
 
         try {
             reader = ImageReader.newInstance(
-                    captureW, captureH, PixelFormat.RGBA_8888, 3);
+                    captureW, captureH, PixelFormat.RGBA_8888, 4);
         } catch (Throwable e) {
             logCrash("ImageReader.newInstance", e);
             stopSelf();
@@ -911,7 +912,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // ⚡ ANALYZE — ONE TAP PER DETECT (rising edge only)
+    // ⚡ ANALYZE — super sensitive, instant trigger
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
@@ -955,7 +956,7 @@ public class OverlayService extends Service {
                 final Sensor sensor = s;
                 main.post(() -> updateSensorAppearance(sensor));
 
-                // ⚡ INSTANT — fire immediately, walang cooldown
+                // ⚡ INSTANT — fire immediately, walang delay
                 main.post(this::fireTap);
 
             } else if (!hit && s.lastHit) {
@@ -969,7 +970,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // BASE COLOR
+    // BASE COLOR — dense sampling
     // =====================================================
 
     private int[] average(ByteBuffer buf, int ps, int rs, Sensor s,
@@ -991,9 +992,9 @@ public class OverlayService extends Service {
         long red = 0, green = 0, blue = 0;
         int n = 0;
 
-        // ⚡ step = 2 for more samples = more sensitive
-        for (int y = y0; y < y1; y += 2) {
-            for (int x = x0; x < x1; x += 2) {
+        // ⚡ step = 1 — EVERY pixel sampled for max accuracy
+        for (int y = y0; y < y1; y++) {
+            for (int x = x0; x < x1; x++) {
                 int i = y * rs + x * ps;
                 if (i < 0 || i + 2 >= buf.limit()) continue;
                 red += buf.get(i) & 255;
@@ -1013,7 +1014,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // ⚡ OBJECT DETECTION — super sensitive
+    // ⚡ OBJECT DETECTION — SUPER SENSITIVE
     // =====================================================
 
     private boolean covered(ByteBuffer buf, int ps, int rs, Sensor s,
@@ -1038,9 +1039,9 @@ public class OverlayService extends Service {
         int n = 0;
         int diff = 0;
 
-        // ⚡ step = 2 for more samples
-        for (int y = y0; y < y1; y += 2) {
-            for (int x = x0; x < x1; x += 2) {
+        // ⚡ step = 1 — EVERY pixel
+        for (int y = y0; y < y1; y++) {
+            for (int x = x0; x < x1; x++) {
                 int i = y * rs + x * ps;
                 if (i < 0 || i + 2 >= buf.limit()) continue;
 
@@ -1054,9 +1055,9 @@ public class OverlayService extends Service {
             }
         }
 
-        // ⚡ SUPER SENSITIVE — 1 out of 10 pixels changed = hit
-        // (dating 1 out of 4 = 25%, ngayon 10% lang)
-        return n > 0 && diff > n / 10;
+        // ⚡ SUPER SENSITIVE — 5% lang nagbago, hit na
+        // (dating 25%, ngayon 5%)
+        return n > 0 && diff > n / DIFF_DIVISOR;
     }
 
     // =====================================================
