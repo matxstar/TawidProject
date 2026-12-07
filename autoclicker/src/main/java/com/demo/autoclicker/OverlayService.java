@@ -45,15 +45,9 @@ public class OverlayService extends Service {
 
     private static final String PREFS = "setup";
 
-    // ⚡ INSTANT delays
     private static final long[] DELAYS = {0, 0, 5, 10};
-
     private static final int[] COUNTS = {1, 2, 3, 5, 10};
-
-    // ⚡ 4ms between burst taps (250 taps/sec)
     private static final long TAP_GAP = 4;
-
-    // ⚡ SUPER SENSITIVE
     private static final int COLOR_TOLERANCE = 8;
 
     private static final int MAX_SENSORS = 8;
@@ -400,7 +394,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SENSOR APPEARANCE
+    // SENSOR APPEARANCE — direct, 0ms
     // =====================================================
 
     private void selectSensor(Sensor selected) {
@@ -411,13 +405,24 @@ public class OverlayService extends Service {
 
     private void updateSensorAppearance(Sensor s) {
         if (s == null || s.border == null) return;
+
         int color;
-        if (s.lastHit) color = RED;
-        else if (s == selectedSensor && !locked) color = CYAN;
-        else if (s.base == null && locked) color = GRAY;
-        else color = YELLOW;
-        s.border.setBackground(sensorBackground(color));
-        s.handle.setVisibility(locked ? View.GONE : View.VISIBLE);
+
+        if (s.lastHit) {
+            color = RED;
+        } else if (s == selectedSensor && !locked) {
+            color = CYAN;
+        } else if (s.base == null && locked) {
+            color = GRAY;
+        } else {
+            color = YELLOW;
+        }
+
+        // ⚡ DIRECT — walang post, agad-agad ang update
+        try {
+            s.border.setBackground(sensorBackground(color));
+            s.handle.setVisibility(locked ? View.GONE : View.VISIBLE);
+        } catch (Throwable ignored) {}
     }
 
     private GradientDrawable sensorBackground(int color) {
@@ -804,7 +809,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SCREEN CAPTURE — 1/3 RES for max speed
+    // SCREEN CAPTURE — 1/3 RES
     // =====================================================
 
     @SuppressLint("NewApi")
@@ -830,7 +835,6 @@ public class OverlayService extends Service {
         screenH = dm.heightPixels;
         if (screenW <= 0 || screenH <= 0) { stopSelf(); return; }
 
-        // ⚡ 1/3 RES — 9x faster processing
         captureW = Math.max(1, screenW / 3);
         captureH = Math.max(1, screenH / 3);
 
@@ -853,7 +857,6 @@ public class OverlayService extends Service {
         catch (Throwable e) { logCrash("registerCallback", e); }
 
         try {
-            // ⚡ maxImages = 1 — pinakabago frame lang, walang lag
             reader = ImageReader.newInstance(
                     captureW, captureH, PixelFormat.RGBA_8888, 1);
         } catch (Throwable e) {
@@ -911,7 +914,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // ⚡ ANALYZE — RISING EDGE, INSTANT TAP
+    // ⚡ ANALYZE — RISING EDGE, INSTANT COLOR, INSTANT TAP
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
@@ -931,8 +934,9 @@ public class OverlayService extends Service {
             for (Sensor s : sensors) {
                 s.base = average(buf, ps, rs, s, w, h, scaleX, scaleY);
                 s.lastHit = false;
-                final Sensor sensor = s;
-                main.post(() -> updateSensorAppearance(sensor));
+
+                // ⚡ DIRECT — agad-agad
+                updateSensorAppearance(s);
             }
             needBase = false;
             return;
@@ -953,24 +957,24 @@ public class OverlayService extends Service {
                 s.lastHit = true;
                 s.lastHitTime = now;
 
-                final Sensor sensor = s;
-                main.post(() -> updateSensorAppearance(sensor));
+                // ⚡ DIRECT — RED agad, walang post
+                updateSensorAppearance(s);
 
-                // ⚡ INSTANT — fire agad, walang delay
+                // ⚡ INSTANT TAP
                 main.post(this::fireTap);
 
             } else if (!hit && s.lastHit) {
 
                 s.lastHit = false;
 
-                final Sensor sensor = s;
-                main.post(() -> updateSensorAppearance(sensor));
+                // ⚡ DIRECT — YELLOW agad, walang post
+                updateSensorAppearance(s);
             }
         }
     }
 
     // =====================================================
-    // BASE COLOR — every pixel
+    // BASE COLOR
     // =====================================================
 
     private int[] average(ByteBuffer buf, int ps, int rs, Sensor s,
@@ -1013,7 +1017,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // ⚡ OBJECT DETECTION — EARLY EXIT
+    // OBJECT DETECTION — EARLY EXIT
     // =====================================================
 
     private boolean covered(ByteBuffer buf, int ps, int rs, Sensor s,
@@ -1047,7 +1051,7 @@ public class OverlayService extends Service {
                         + Math.abs((buf.get(i + 2) & 255) - base[2]);
 
                 if (d > COLOR_TOLERANCE) {
-                    return true;  // ⚡ HIT AGAD
+                    return true;
                 }
             }
         }
