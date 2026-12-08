@@ -48,7 +48,13 @@ public class OverlayService extends Service {
     private static final long[] DELAYS = {0, 0, 5, 10};
     private static final int[] COUNTS = {1, 2, 3, 5, 10};
     private static final long TAP_GAP = 4;
-    private static final int COLOR_TOLERANCE = 8;
+
+    // ⚡ FAST DETECTION TUNING
+    private static final int COLOR_TOLERANCE = 30;
+    private static final int MIN_CHANGED_PIXELS = 3;
+    private static final long HIT_COOLDOWN_MS = 150;
+    private static final long YELLOW_FLASH_MS = 80;
+    private static final int SAMPLE_STRIDE = 2;   // skip pixels para 4x faster
 
     private static final int MAX_SENSORS = 8;
     private static final int MIN_SIZE = 24;
@@ -279,7 +285,7 @@ public class OverlayService extends Service {
 
         createPanel();
 
-        main.postDelayed(this::readPositions, 300);
+        main.postDelayed(this::readPositions, 200);
     }
 
     private void safeAddView(View v, WindowManager.LayoutParams p) {
@@ -326,7 +332,6 @@ public class OverlayService extends Service {
         s.width = clamp(width, dp(MIN_SIZE), dp(MAX_SIZE));
         s.height = clamp(height, dp(MIN_SIZE), dp(MAX_SIZE));
 
-        // === SENSOR VIEW ===
         FrameLayout container = new FrameLayout(this);
         container.setClipChildren(false);
         container.setClipToPadding(false);
@@ -356,7 +361,6 @@ public class OverlayService extends Service {
         makeSensorDraggable(s);
         makeSensorResizable(s);
 
-        // === DEDICATED TAP TARGET ===
         TextView tap = new TextView(this);
         tap.setText("TAP");
         tap.setTextColor(Color.WHITE);
@@ -379,10 +383,10 @@ public class OverlayService extends Service {
 
         if (selectedSensor == null) selectedSensor = s;
 
-        // ⚡ Bagong sensor: i-reset lang siya, hindi lahat
         if (locked) {
             s.base = null;
             s.lastHit = false;
+            s.lastFireMs = 0;
             needBase = true;
         }
 
@@ -410,7 +414,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // SENSOR APPEARANCE — direct, 0ms
+    // SENSOR APPEARANCE
     // =====================================================
 
     private void selectSensor(Sensor selected) {
@@ -653,7 +657,7 @@ public class OverlayService extends Service {
         panel.addView(row4);
 
         TextView footer = new TextView(this);
-        footer.setText("⚡ DEDICATED TAP per sensor");
+        footer.setText("⚡ FAST DETECT · dedicated TAP");
         footer.setTextColor(GRAY);
         footer.setTextSize(10);
         footer.setGravity(Gravity.CENTER);
@@ -853,8 +857,9 @@ public class OverlayService extends Service {
         screenH = dm.heightPixels;
         if (screenW <= 0 || screenH <= 0) { stopSelf(); return; }
 
-        captureW = Math.max(1, screenW / 3);
-        captureH = Math.max(1, screenH / 3);
+        // ⚡ HALF RESOLUTION for faster capture
+        captureW = Math.max(1, screenW / 2);
+        captureH = Math.max(1, screenH / 2);
 
         try {
             thread = new HandlerThread("capture");
@@ -875,8 +880,9 @@ public class OverlayService extends Service {
         catch (Throwable e) { logCrash("registerCallback", e); }
 
         try {
+            // ⚡ maxImages = 3 para hindi mag-stutter
             reader = ImageReader.newInstance(
-                    captureW, captureH, PixelFormat.RGBA_8888, 1);
+                    captureW, captureH, PixelFormat.RGBA_8888, 3);
         } catch (Throwable e) {
             logCrash("ImageReader.newInstance", e);
             stopSelf();
@@ -932,7 +938,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // ⚡ ANALYZE — fix stuck RED
+    // ⚡ ANALYZE — super-fast + flash-to-yellow
     // =====================================================
 
     private void analyze(Image img, int w, int h) {
@@ -948,46 +954,36 @@ public class OverlayService extends Service {
         float scaleX = (float) w / screenW;
         float scaleY = (float) h / screenH;
 
-        // ⚡ Step 1: Re-baseline ALL sensors without base
-        //    (retry every frame kung average() returns null)
+        // ── Step 1: Re-baseline kung may sensor na walang base ──
         if (needBase) {
             boolean allDone = true;
-
             for (Sensor s : sensors) {
                 if (s.base == null) {
                     int[] avg = average(buf, ps, rs, s, w, h, scaleX, scaleY);
-
                     if (avg != null) {
                         s.base = avg;
                         s.lastHit = false;
+                        s.lastFireMs = 0;
                         updateSensorAppearance(s);
                     } else {
-                        // ⚡ Hindi pa ready (off-screen or no pixels)
-                        // I-retry sa susunod na frame
                         allDone = false;
-                        // ⚡ I-reset ang lastHit para hindi mag-stuck sa RED
                         if (s.lastHit) {
                             s.lastHit = false;
+                            updateSensorAppearance(s);
                         }
-                        updateSensorAppearance(s);  // GRAY (base == null)
                     }
                 }
             }
-
-            if (allDone) {
-                needBase = false;
-            }
-            // ⚡ WALANG return — continue pa rin sa detection
+            if (allDone) needBase = false;
         }
 
-        // ⚡ Step 2: Detection
+        // ── Step 2: Detection ──
         long now = System.currentTimeMillis();
 
         for (Sensor s : sensors) {
 
             final int[] base = s.base;
 
-            // ⚡ Kung walang base, skip detection, pero reset lastHit
             if (base == null) {
                 if (s.lastHit) {
                     s.lastHit = false;
@@ -996,23 +992,32 @@ public class OverlayService extends Service {
                 continue;
             }
 
+            // ⚡ FLASH: kung bagong fire at lumipas na ang flash window,
+            //    ibalik sa YELLOW kahit may laman pa
+            if (s.lastHit && now - s.lastHitTime > YELLOW_FLASH_MS) {
+                s.lastHit = false;
+                updateSensorAppearance(s);
+            }
+
+            // ⚡ COOLDOWN: skip detection kung bagong fire
+            if (now - s.lastFireMs < HIT_COOLDOWN_MS) {
+                continue;
+            }
+
             boolean hit = covered(buf, ps, rs, s, base, w, h, scaleX, scaleY);
 
             if (hit && !s.lastHit) {
                 s.lastHit = true;
                 s.lastHitTime = now;
-                updateSensorAppearance(s);  // RED
+                s.lastFireMs = now;
+                updateSensorAppearance(s);
                 main.post(() -> fireTap(s));
-
-            } else if (!hit && s.lastHit) {
-                s.lastHit = false;
-                updateSensorAppearance(s);  // YELLOW
             }
         }
     }
 
     // =====================================================
-    // BASE COLOR
+    // BASE COLOR — fast average
     // =====================================================
 
     private int[] average(ByteBuffer buf, int ps, int rs, Sensor s,
@@ -1029,19 +1034,21 @@ public class OverlayService extends Service {
         int x1 = Math.min(w - 1, sx + sw - inset);
         int y1 = Math.min(h - 1, sy + sh - inset);
 
-        // ⚡ Check kung valid region
         if (x1 <= x0 || y1 <= y0) return null;
 
         long red = 0, green = 0, blue = 0;
         int n = 0;
 
-        for (int y = y0; y < y1; y++) {
-            for (int x = x0; x < x1; x++) {
+        // ⚡ sample stride para mas mabilis
+        int step = Math.max(1, SAMPLE_STRIDE);
+
+        for (int y = y0; y < y1; y += step) {
+            for (int x = x0; x < x1; x += step) {
                 int i = y * rs + x * ps;
                 if (i < 0 || i + 2 >= buf.limit()) continue;
-                red += buf.get(i) & 255;
+                red   += buf.get(i) & 255;
                 green += buf.get(i + 1) & 255;
-                blue += buf.get(i + 2) & 255;
+                blue  += buf.get(i + 2) & 255;
                 n++;
             }
         }
@@ -1056,7 +1063,7 @@ public class OverlayService extends Service {
     }
 
     // =====================================================
-    // OBJECT DETECTION — EARLY EXIT
+    // ⚡ OBJECT DETECTION — 1-pixel early-exit
     // =====================================================
 
     private boolean covered(ByteBuffer buf, int ps, int rs, Sensor s,
@@ -1078,8 +1085,11 @@ public class OverlayService extends Service {
 
         if (x1 <= x0 || y1 <= y0) return false;
 
-        for (int y = y0; y < y1; y++) {
-            for (int x = x0; x < x1; x++) {
+        int changed = 0;
+        final int step = Math.max(1, SAMPLE_STRIDE);
+
+        for (int y = y0; y < y1; y += step) {
+            for (int x = x0; x < x1; x += step) {
                 int i = y * rs + x * ps;
                 if (i < 0 || i + 2 >= buf.limit()) continue;
 
@@ -1089,7 +1099,9 @@ public class OverlayService extends Service {
                         + Math.abs((buf.get(i + 2) & 255) - base[2]);
 
                 if (d > COLOR_TOLERANCE) {
-                    return true;
+                    changed++;
+                    // ⚡ super-fast: 3 changed pixels → trigger agad
+                    if (changed >= MIN_CHANGED_PIXELS) return true;
                 }
             }
         }
